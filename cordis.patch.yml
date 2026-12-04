@@ -1,0 +1,6 @@
+- insert:
+    - id: coding-plan-quota
+      name: '@local/coding-plan-quota'
+      config:
+        accounts: []
+        refreshMinutes: 5

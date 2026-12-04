@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "订阅用量",
+    "description": "在右侧面板统一管理智谱 GLM、MiniMax、Kimi Code 和火山 Coding Plan 账号，显示各额度窗口的剩余比例、原始用量及重置时间。支持复用 DSH 模型账号的凭据引用；密钥由 DSH 凭据服务保管，不进入额度页面。打开面板或点击刷新时，Host 会向对应供应商发起只读查询。火山可用 Access Key 或已登录的官方 arkcli；Kimi Code 不自动刷新登录态。"
+  }
+}

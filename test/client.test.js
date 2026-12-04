@@ -1,0 +1,1199 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import vm from 'node:vm'
+import { z } from 'zod'
+
+/**
+ * Load the browser bundle, wire it to a fake Cordis scope, and return what its UI registrations produced.
+ * @returns the mounted descriptors plus the components registered into slots.
+ */
+function boot(seeded, options = {}) {
+  let plugin
+  // The panel's load path awaits timers; a bare vm context does not provide them.
+  const context = { window: { __ModuleLoader__: { load: value => { plugin = value } } }, setTimeout, clearTimeout }
+  vm.runInNewContext(readFileSync(new URL('../client.js', import.meta.url), 'utf8'), context)
+
+  const registrations = []
+  const components = []
+  const elements = []
+  let descriptors = []
+  const scope = {
+    effect: fn => fn(),
+    slots: {
+      inject: (name, factory) => { registrations.push([name, factory()]) },
+      register: (definition, component) => { components.push({ name: definition?.name, definition, component }); return definition },
+    },
+    sidebarRight: { openTab: () => {} },
+    sidebarRightTabs: { register: definition => { registrations.push(['tab', definition]); return () => {} } },
+    layout: { selectPanel: () => {} },
+    remote: {
+      codingPlanQuota: Object.fromEntries(['list', 'refresh', 'saveAccount', 'removeAccount', 'importAccount', 'probe']
+        .map(name => [name, async () => ({ ok: true, value: {} })])),
+      get: () => ({
+        list: async () => ({ ok: true, value: { accounts: [], discovered: [], snapshots: [], refreshMinutes: 5 } }),
+      }),
+    },
+  }
+  const ctx = {
+    effect: fn => fn(),
+    remote: { $mount: async contribution => { descriptors = contribution.descriptors } },
+    inject: (_deps, callback) => callback(scope),
+  }
+  let hookCalls = 0
+  // Minimal renderer: function components are expanded so their buttons and bars are observable.
+  // `useState` always returns its initial value, which keeps rendering deterministic.
+  const react = {
+    createElement: (type, props, ...children) => {
+      if (typeof type === 'function') {
+        const merged = { ...(props ?? {}) }
+        if (children.length === 1) merged.children = children[0]
+        else if (children.length > 1) merged.children = children
+        return type(merged)
+      }
+      const element = { type, props: props ?? {}, children }
+      elements.push(element)
+      return element
+    },
+    // Effects stay inert by default: the panel's own load effect needs timers a bare vm lacks.
+    // A test that is about an effect opts in with `{ effects: true }`.
+    useEffect: fn => { if (options.effects) fn() },
+    // The harness never mounts real DOM nodes, so the form's ref stays empty and its post-mount
+    // scrub short-circuits - exactly the "nothing was injected" case.
+    useRef: () => ({ current: null }),
+    // The first hook call belongs to App's `data` slot, which the seeded dataset populates.
+    useState: value => {
+      const seededValue = hookCalls === 0 && seeded !== undefined ? seeded : value
+      hookCalls += 1
+      // App's `busy` slot is the only state initialised to an empty object, so it can be forced
+      // without relying on hook ordering.
+      const isBusySlot = options.busy !== undefined && value !== null && typeof value === 'object'
+        && !Array.isArray(value) && Object.keys(value).length === 0
+      if (isBusySlot) return [options.busy, () => {}]
+      // App's `view` slot starts at 'accounts'; forcing it opens the form view.
+      if (options.view !== undefined && value === 'accounts') return [options.view, () => {}]
+      // The form's provider slot starts at 'glm'; forcing it selects another provider.
+      if (options.provider !== undefined && value === 'glm') return [options.provider, () => {}]
+      return [seededValue, () => {}]
+    },
+  }
+  const api = plugin.factory(specifier => {
+    if (specifier === 'react') return react
+    if (specifier === 'zod') return z
+    throw new Error(`Unexpected browser import ${specifier}`)
+  })
+  return { api, ctx, scope, descriptors: () => descriptors, registrations, components, elements }
+}
+
+/**
+ * Render every registered component once and collect real failures.
+ * A component may legitimately need framework props we do not model, but a ReferenceError from the
+ * plugin's own code must never be swallowed -- that is how a missing `Pill` definition once shipped:
+ * the only symptom was a silently truncated panel.
+ */
+function renderAll(app, api) {
+  const failures = []
+  for (const { name, component } of app.components) {
+    // `main` is the menu handoff, not the panel: it only mounts when its row is selected.
+    if (typeof component !== 'function' || name === 'main') continue
+    try {
+      component({ api, wide: true, open: () => {} })
+    } catch (error) {
+      failures.push(String(error && error.message ? error.message : error))
+    }
+  }
+  return failures
+}
+
+test('Client mounts the namespace in an inject scope and registers the quota UI there', async () => {
+  const app = boot()
+  await app.api.apply(app.ctx)
+  const descriptors = app.descriptors()
+  assert.equal(descriptors.length, 7)
+  // Every method the panel calls must be mounted, or the proxy hands the UI `undefined` and the
+  // user meets a bare "api.x is not a function".
+  const mounted = descriptors.map(descriptor => descriptor.method ?? descriptor.name).join(',')
+  for (const name of ['list', 'refresh', 'saveAccount', 'removeAccount', 'importAccount', 'probe', 'testAccount']) {
+    assert.ok(mounted.includes(name), `the ${name} method is mounted`)
+  }
+  for (const descriptor of descriptors) {
+    for (const parameter of descriptor.parameters) assert.doesNotThrow(() => parameter.strictCodec.create().parse({}))
+  }
+  // A docked right-sidebar tab plus a left-menu row that launches it.
+  assert.equal(JSON.stringify(app.registrations.map(([name]) => name)),
+    JSON.stringify(['tab', 'sidebar.right.pane.tab', 'sidebar.panellist', 'main']))
+  const [, , entry, handoff] = app.registrations.map(([, definition]) => definition)
+  assert.equal(entry.id, 'subscription-quota', 'the menu row has its own panel id')
+  assert.equal(entry.label(), '订阅用量', 'the menu row carries the display name')
+  assert.equal(handoff.key, 'subscription-quota', 'the row resolves to a registered main panel')
+})
+
+test('Every button carries a visible caption and never paints a near-black fill', async () => {
+  const seeded = {
+    accounts: [
+      { id: 'a1', provider: 'glm', title: 'GLM 主账号', enabled: true, options: { region: 'cn' }, credentialSource: 'plugin' },
+      { id: 'a2', provider: 'kimi', title: 'Kimi', enabled: true, options: { region: 'cn' }, credentialSource: 'local' },
+    ],
+    discovered: [],
+    refreshMinutes: 5,
+    snapshots: [
+      { accountId: 'a1', status: 'ok', plan: 'pro', fetchedAt: '2026-12-04T02:00:00.000Z',
+        pools: [{ id: 'p1', label: 'Coding Plan', windows: [
+          { id: 'session', label: '5 小时', remainingPercent: 68, resetAt: '2026-12-04T07:00:00.000Z', used: 3200, total:10000, unit: '积分' },
+        ] }] },
+      { accountId: 'a2', status: 'error', error: { code: 'unauthorized', message: 'Key 无效' }, pools: [] },
+    ],
+  }
+  const app = boot(seeded)
+  await app.api.apply(app.ctx)
+
+  const fakeApi = Object.fromEntries(['list', 'refresh', 'saveAccount', 'removeAccount', 'importAccount', 'probe']
+    .map(name => [name, async () => (name === 'list' ? { ok: true, value: seeded } : { ok: true, value: {} })]))
+  for (const { component } of app.components) {
+    if (typeof component !== 'function') continue
+    const failures = renderAll(app, fakeApi)
+    assert.deepEqual(failures, [], 'no component may throw while rendering populated cards')
+  }
+
+  const buttons = app.elements.filter(element => element.type === 'button')
+  assert.ok(buttons.length >= 5, `expected several rendered buttons, got ${buttons.length}`)
+
+  const textOf = node => {
+    if (node === null || node === undefined) return ''
+    if (typeof node === 'string' || typeof node === 'number') return String(node)
+    if (Array.isArray(node)) return node.map(textOf).join('')
+    if (typeof node === 'object') return textOf(node.children ?? [])
+    return ''
+  }
+  for (const button of buttons) {
+    // A button must be identifiable. Text buttons carry a caption; icon-only buttons (the pencil)
+    // carry their name on aria-label, which is what assistive tech reads.
+    const caption = textOf(button).trim()
+    const accessibleName = String(button.props['aria-label'] ?? '').trim()
+    assert.ok(caption.length > 0 || accessibleName.length > 0,
+      `button ${JSON.stringify(accessibleName)} has neither a caption nor an aria-label`)
+    const fill = String(button.props.style?.background ?? '')
+    assert.ok(!/neutral-bluish-1000|#0f1115|rgb\(15, 17, 21\)/.test(fill), `button ${JSON.stringify(button.props['aria-label'])} uses a near-black fill`)
+  }
+
+  // The reference hierarchy: provider chips above the cards, and a per-window progress bar.
+  const labels = buttons.map(button => button.props['aria-label'])
+  assert.ok(labels.includes('全部 2'), 'expected an all-providers chip')
+  assert.ok(labels.some(label => label.startsWith('智谱 GLM')), 'expected a per-provider chip')
+  const bars = app.elements.filter(element => element.props?.role === 'progressbar')
+  assert.equal(bars.length, 1, 'expected one quota progress bar from the seeded window')
+  assert.equal(bars[0].props['aria-valuenow'], 68)
+})
+
+test('The scroll container is the plugin root, not the clipped tab body', () => {
+  const source = readFileSync(new URL('../client.js', import.meta.url), 'utf8')
+  assert.match(source, /overflowY: 'auto'/, 'root must scroll')
+  assert.match(source, /minHeight: 0/, 'root must be allowed to shrink inside the flex column')
+  // The tab body is a fixed-height flex column with overflow:hidden, so a 100% min-height child is clipped.
+  assert.doesNotMatch(source, /minHeight: '100%'/, 'a percentage min-height is clipped by the tab body')
+})
+
+test('The secret field can be revealed as plaintext on demand', async () => {
+  const app = boot()
+  await app.api.apply(app.ctx)
+  const source = readFileSync(new URL('../client.js', import.meta.url), 'utf8')
+
+  // The add/edit form renders only after a click, so assert the wiring at its source of truth:
+  // both secret inputs go through SecretInput, and the input type follows the reveal state.
+  // API key, Kimi token, and the two Volcengine Access Key halves all use the same control.
+  assert.equal((source.match(/h\(SecretInput/g) ?? []).length, 4, 'every secret field uses SecretInput')
+  assert.doesNotMatch(source, /type: 'password'/, 'no field may be hardcoded to password')
+  assert.match(source, /type: reveal \? 'text' : 'password'/, 'the input type is driven by the reveal state')
+  assert.match(source, /显示 Key 明文/, 'a reveal control must be offered')
+  assert.match(source, /隐藏 Key 明文/, 'the control must also offer hiding')
+  // The stored credential must still never be rendered back.
+  assert.doesNotMatch(source, /已保存的 Key[^。]*：/, 'the panel must not display a stored secret')
+})
+
+test('The first load shows a spinner and keeps adding available', async () => {
+  const app = boot()
+  await app.api.apply(app.ctx)
+  const never = () => new Promise(() => {})
+  // Keep the list pending to hold the first-load state, then render the registered view.
+  const failures = renderAll(app, { list: never })
+  assert.deepEqual(failures, [], 'no component may throw while rendering the first-load view')
+  const spinners = app.elements.filter(element => element.type === 'svg' && element.props.role === 'status')
+  assert.equal(spinners.length, 1, 'exactly one spinner covers the first load')
+  assert.equal(spinners[0].props['aria-label'], '正在读取订阅配置')
+  // A first visit must not be blocked on the config read.
+  const labels = app.elements.filter(element => element.type === 'button').map(element => element.props['aria-label'])
+  assert.ok(labels.some(label => String(label).includes('先添加一个订阅')), 'adding must stay reachable while loading')
+})
+
+test('The design system follows the reference tokens', async () => {
+  const app = boot()
+  await app.api.apply(app.ctx)
+  const source = readFileSync(new URL('../client.js', import.meta.url), 'utf8')
+
+  // Palette channels from the requested spec.
+  assert.match(source, /canvas: mix\(4\)/, 'canvas is a light cold grey over the base surface')
+  assert.match(source, /card: 'var\(--dsw-alias-bg-base/, 'cards are the pure surface color')
+  assert.match(source, /ink: INK/, 'solid controls use the ink token')
+  assert.match(source, /onInk: ON_INK/, 'ink controls invert their text color')
+
+  // Headroom gradients: cobalt, violet, amber.
+  assert.match(source, /#2563eb, #3b82f6/, 'ample headroom uses the cobalt gradient')
+  assert.match(source, /#7c3aed, #8b5cf6/, 'mid headroom uses the violet gradient')
+  assert.match(source, /#d97706, #f59e0b/, 'tight headroom uses the amber gradient')
+
+  // Unused track is a diagonal hatch; status dot is the leaf green; figures are tabular.
+  assert.match(source, /repeating-linear-gradient\(-45deg/, 'the unused track is hatched')
+  assert.match(source, /#22c55e/, 'the live status dot is leaf green')
+  assert.match(source, /fontVariantNumeric: 'tabular-nums'/, 'figures align on tabular numerals')
+
+  // Segmented control: the active segment is the ink fill.
+  assert.match(source, /pillOn: \{ background: C\.ink, color: C\.onInk/, 'the selected filter segment is ink-filled')
+  assert.match(source, /sqDot:/, 'filter segments carry a square dot')
+})
+
+test('The card header uses an edit icon and keeps debug out of the card', async () => {
+  const app = boot()
+  await app.api.apply(app.ctx)
+  const source = readFileSync(new URL('../client.js', import.meta.url), 'utf8')
+
+  // The edit affordance is an icon button labelled for assistive tech, not a text button.
+  assert.match(source, /label: `编辑\$\{account\.title\}`[\s\S]{0,80}name: 'edit'/, 'the edit control renders the pencil icon')
+  assert.doesNotMatch(source, /'管理'/, 'the old text label is gone')
+  assert.match(source, /edit: 'M4 20h4L19 9a2\.5/, 'a pencil path exists in the icon set')
+
+  // Debug now lives inside the edit form, so a card must never render it.
+  // The debug panel must not be reachable from a card: its single render site is the edit form.
+  const debugSites = source.match(/h\(DebugPanel, \{[^}]*\}/g) ?? []
+  assert.equal(debugSites.length, 1, 'the debug panel has exactly one render site')
+  assert.match(debugSites[0], /account: initial/, 'that site belongs to the edit form')
+  assert.match(source, /initial && h\('div', \{ style: S\.advanced \}/, 'the form exposes an advanced section')
+  assert.match(source, /debugging && h\(DebugPanel, \{ account: initial/, 'the form renders the debug panel for the edited account')
+})
+
+test('Rendered cards expose no debug button', async () => {
+  const seeded = {
+    accounts: [{ id: 'a1', provider: 'glm', title: 'GLM', enabled: true, options: { region: 'cn' }, credentialSource: 'plugin' }],
+    discovered: [], refreshMinutes: 5,
+    snapshots: [{ accountId: 'a1', status: 'ok', plan: 'pro', fetchedAt: '2026-12-04T05:00:00.000Z',
+      debug: { url: 'https://x/y', status: 200, body: {} },
+      pools: [{ id: 'p', label: 'Coding', windows: [{ id: 's', label: '5h', remainingPercent: 70 }] }] }],
+  }
+  const app = boot(seeded)
+  await app.api.apply(app.ctx)
+  const fakeApi = Object.fromEntries(['list', 'refresh', 'saveAccount', 'removeAccount', 'importAccount', 'probe']
+    .map(name => [name, async () => (name === 'list' ? { ok: true, value: seeded } : { ok: true, value: {} })]))
+  const failures = renderAll(app, fakeApi)
+  assert.deepEqual(failures, [], 'rendering populated cards must not throw')
+
+  const labels = app.elements.filter(element => element.type === 'button').map(element => element.props['aria-label'])
+  assert.ok(labels.some(label => label === '编辑GLM'), 'the edit control is present on the card')
+  assert.ok(!labels.some(label => String(label).includes('调试')), 'no debug control may appear on a card')
+})
+
+test('A refresh in flight shows a spinner instead of plain text', async () => {
+  // A loaded account being refreshed: the snapshot is already successful, so the card is not
+  // `running`, yet the refresh is in flight and the control must show it.
+  const seeded = {
+    accounts: [{ id: 'a1', provider: 'glm', title: 'GLM', enabled: true, options: { region: 'cn' }, credentialSource: 'plugin' }],
+    discovered: [], refreshMinutes: 5,
+    snapshots: [{ accountId: 'a1', status: 'ok', plan: 'pro', fetchedAt: '2026-12-04T05:00:00.000Z',
+      pools: [{ id: 'p', label: 'C', windows: [{ id: 's', label: '5h', remainingPercent: 70 }] }] }],
+  }
+  // busy.all drives both the header action and every card, which is exactly the in-flight state.
+  const app = boot(seeded, { busy: { all: true } })
+  await app.api.apply(app.ctx)
+  const api = Object.fromEntries(['list', 'refresh', 'saveAccount', 'removeAccount', 'importAccount', 'probe']
+    .map(name => [name, async () => (name === 'list' ? { ok: true, value: seeded } : { ok: true, value: {} })]))
+  const failures = renderAll(app, api)
+  assert.deepEqual(failures, [], 'rendering the busy state must not throw')
+
+  const buttons = app.elements.filter(element => element.type === 'button')
+  const ringsIn = node => (node === null || node === undefined ? 0
+    : Array.isArray(node) ? node.reduce((total, child) => total + ringsIn(child), 0)
+      : typeof node === 'object' ? (node.type === 'svg' && node.props.role === 'status' ? 1 : 0) + ringsIn(node.children)
+        : 0)
+
+  const refreshAll = buttons.find(button => button.props['aria-label'] === '刷新全部')
+  assert.ok(refreshAll, 'the bulk refresh control is present')
+  assert.equal(ringsIn(refreshAll), 1, 'the bulk refresh control spins while working')
+
+  const refreshCard = buttons.find(button => button.props['aria-label'] === '刷新GLM')
+  assert.ok(refreshCard, 'the per-account refresh control is present')
+  assert.equal(ringsIn(refreshCard), 1, 'the per-account refresh control spins while working')
+
+  // Idle state must not spin: no ring leaks into a resting button.
+  const idle = boot(seeded, { busy: {} })
+  await idle.api.apply(idle.ctx)
+  const idleFailures = renderAll(idle, api)
+  assert.deepEqual(idleFailures, [], 'rendering the idle state must not throw')
+  const idleRings = idle.elements.filter(element => element.type === 'svg' && element.props.role === 'status')
+  assert.equal(idleRings.length, 0, 'nothing spins when no refresh is running')
+})
+
+test('The detail control appears whenever a pool has raw figures to show', async () => {
+  const seeded = {
+    accounts: [{ id: 'v1', provider: 'volcano', title: '方舟', enabled: true, options: { product: 'agent-plan' }, credentialSource: 'local' }],
+    discovered: [], refreshMinutes: 5,
+    snapshots: [{
+      accountId: 'v1', status: 'ok', plan: '火山 Agent Plan', fetchedAt: '2026-12-04T06:00:00.000Z',
+      pools: [{
+        id: 'agent-plan', label: 'Agent Plan · medium',
+        windows: [{ id: '5h', label: '5 小时', used: 250, total: 1000, remainingPercent: 75, unit: 'AFP', resetAt: '2026-12-04T10:00:00.000Z' }],
+        details: [{ label: '档位', value: 'medium' }],
+      }],
+    }],
+  }
+  const app = boot(seeded)
+  await app.api.apply(app.ctx)
+  const api = Object.fromEntries(['list', 'refresh', 'saveAccount', 'removeAccount', 'importAccount', 'probe']
+    .map(name => [name, async () => (name === 'list' ? { ok: true, value: seeded } : { ok: true, value: {} })]))
+  assert.deepEqual(renderAll(app, api), [], 'rendering must not throw')
+
+  const labels = app.elements.filter(element => element.type === 'button').map(element => element.props['aria-label'])
+  assert.ok(labels.includes('查看明细'), 'the detail control is offered when figures exist')
+
+  // The table must be built from the raw numbers, not from a decorative string.
+  const source = readFileSync(new URL('../client.js', import.meta.url), 'utf8')
+  assert.match(source, /function detailRows\(pool\)/, 'a detail row builder exists')
+  assert.match(source, /item\.used !== undefined\) rows\.push/, 'absolute used figures reach the table')
+  assert.match(source, /item\.total !== undefined\) rows\.push/, 'absolute totals reach the table')
+  assert.match(source, /const hasDetails = pools\.some/, 'availability is derived from the pool data')
+})
+
+test('Volcengine accounts can choose a plan family', async () => {
+  const app = boot()
+  await app.api.apply(app.ctx)
+  const source = readFileSync(new URL('../client.js', import.meta.url), 'utf8')
+  for (const product of ['auto', 'agent-plan', 'coding-plan', 'agent-plan-team', 'coding-plan-team']) {
+    assert.ok(source.includes(`'${product}'`), `the ${product} family is selectable`)
+  }
+  assert.match(source, /provider === 'volcano' && h\('label', \{ style: S\.field \}, '套餐类型'/, 'the selector only shows for Volcengine')
+  assert.match(source, /options: provider === 'volcano' \? \{ product, auth: volcanoAuth \}/, 'the chosen family and auth mode are persisted')
+})
+
+test('A new subscription form starts with empty user fields', async () => {
+  const app = boot(undefined, { view: 'form' })
+  await app.api.apply(app.ctx)
+  const api = Object.fromEntries(['list', 'refresh', 'saveAccount', 'removeAccount', 'importAccount', 'probe']
+    .map(name => [name, async () => ({ ok: true, value: { accounts: [], discovered: [], snapshots: [], refreshMinutes: 5 } })]))
+  assert.deepEqual(renderAll(app, api), [], 'the form must render')
+
+  const heading = app.elements.find(element => element.type === 'h2')
+  assert.ok(heading, 'the form has a heading')
+  assert.match(String(heading.children), /添加订阅/, 'this is the create form, not the edit form')
+
+  const inputs = app.elements.filter(element => element.type === 'input')
+  const text = inputs.filter(element => element.props.type !== 'checkbox' && element.props.type !== 'number')
+  assert.ok(text.length >= 2, 'name and secret are present')
+  for (const field of text) {
+    assert.equal(field.props.value, '', `field ${field.props.placeholder} must start empty`)
+  }
+  const name = text[0]
+  assert.match(name.props.placeholder, /^例如：/, 'the placeholder reads as an example, not as a filled-in name')
+
+  // Pre-chosen controls are defaults and are labelled as such, so nothing looks pre-loaded.
+  const source = readFileSync(new URL('../client.js', import.meta.url), 'utf8')
+  assert.match(source, /'（默认开启）'/, 'the enabled checkbox is marked as a default')
+  assert.match(source, /默认 5 分钟/, 'the refresh interval is marked as a default')
+  assert.match(source, /新建时这里是空的/, 'the name field says it starts empty')
+})
+
+test('Every open of the form is a fresh mount, so Add cannot inherit the last account', async () => {
+  const source = readFileSync(new URL('../client.js', import.meta.url), 'utf8')
+  // The key must change per opening, not just per account: useState initialisers only run on mount.
+  assert.match(source, /key: `\$\{formSeq\}-\$\{editing\?\.id \?\? 'new'\}`/, 'the form is keyed per opening')
+  assert.match(source, /setFormSeq\(seq => seq \+ 1\); setView\('form'\)/, 'opening the form bumps the sequence')
+  assert.match(source, /onCancel: \(\) => \{ setView\('accounts'\); setEditing\(undefined\); setError\(''\) \}/,
+    'cancel drops the edited account')
+})
+
+test('The form opts out of browser credential autofill', async () => {
+  const source = readFileSync(new URL('../client.js', import.meta.url), 'utf8')
+  assert.match(source, /ref: formRef,\n\s+autoComplete: 'off',/, 'the form disables autofill')
+  // Chrome ignores autocomplete="off" on password inputs; only "new-password" suppresses the fill.
+  assert.match(source, /autoComplete: 'new-password'/, 'the secret field uses the honoured opt-out')
+  assert.match(source, /'data-starts-empty': 'true'/, 'must-start-empty fields are marked')
+  // And anything the browser injected after mount is cleared once.
+  assert.match(source, /field\.value = ''/, 'injected values are scrubbed after mount')
+  assert.match(source, /querySelectorAll\('input\[data-starts-empty="true"\]'\)/, 'only the must-be-empty fields are scrubbed')
+})
+
+test('Refresh controls are icon-only and rotate while working', async () => {
+  const seeded = {
+    accounts: [{ id: 'a1', provider: 'glm', title: 'GLM', enabled: true, options: { region: 'cn' }, credentialSource: 'plugin' }],
+    discovered: [], refreshMinutes: 5,
+    snapshots: [{ accountId: 'a1', status: 'ok', plan: 'pro', fetchedAt: '2026-12-04T05:00:00.000Z',
+      pools: [{ id: 'p', label: 'C', windows: [{ id: 's', label: '5h', remainingPercent: 70 }] }] }],
+  }
+  const api = Object.fromEntries(['list', 'refresh', 'saveAccount', 'removeAccount', 'importAccount', 'probe']
+    .map(name => [name, async () => (name === 'list' ? { ok: true, value: seeded } : { ok: true, value: {} })]))
+  const textOf = node => (node === null || node === undefined ? ''
+    : typeof node === 'string' || typeof node === 'number' ? String(node)
+      : Array.isArray(node) ? node.map(textOf).join('')
+        : typeof node === 'object' ? textOf(node.children) : '')
+  const walk = (nodes, predicate, out = []) => {
+    for (const node of nodes) {
+      if (Array.isArray(node)) { walk(node, predicate, out); continue }
+      if (node && typeof node === 'object') {
+        if (predicate(node)) out.push(node)
+        if (node.children) walk(node.children, predicate, out)
+      }
+    }
+    return out
+  }
+
+  for (const [state, busy, spinning] of [['idle', {}, false], ['busy', { all: true }, true]]) {
+    const app = boot(seeded, { busy })
+    await app.api.apply(app.ctx)
+    assert.deepEqual(renderAll(app, api), [], `${state} must render`)
+    const buttons = app.elements.filter(element => element.type === 'button')
+    for (const label of ['刷新全部', '刷新GLM']) {
+      const button = buttons.find(candidate => candidate.props['aria-label'] === label)
+      assert.ok(button, `${label} exists in the ${state} state`)
+      assert.equal(textOf(button).trim(), '', `${label} shows no caption in the ${state} state`)
+      assert.equal(walk([button], node => node.type === 'svg').length, 1, `${label} shows exactly one glyph`)
+      assert.equal(walk([button], node => node.type === 'animateTransform').length, spinning ? 1 : 0,
+        `${label} rotates only while working (${state})`)
+    }
+  }
+})
+
+test('The Volcengine form links to the console page that issues Access Keys', async () => {
+  const app = boot(undefined, { view: 'form', provider: 'volcano' })
+  await app.api.apply(app.ctx)
+  const api = Object.fromEntries(['list', 'refresh', 'saveAccount', 'removeAccount', 'importAccount', 'probe']
+    .map(name => [name, async () => ({ ok: true, value: { accounts: [], discovered: [], snapshots: [], refreshMinutes: 5 } })]))
+  assert.deepEqual(renderAll(app, api), [], 'the Volcengine form must render')
+
+  const links = app.elements.filter(element => element.type === 'a')
+  const link = links.find(element => element.props.href === 'https://console.volcengine.com/iam/keymanage')
+  assert.ok(link, 'the form points at the IAM access-key page')
+  assert.equal(link.props.target, '_blank', 'it opens in a new tab so the panel is not replaced')
+  assert.match(String(link.props.rel), /noreferrer|noopener/, 'the new tab cannot reach back through window.opener')
+})
+
+test('A card spends no space on windows that carry no figure', async () => {
+  const seeded = {
+    accounts: [{ id: 'v1', provider: 'volcano', title: '方舟', enabled: true, options: { product: 'auto', auth: 'aksk' }, credentialSource: 'plugin' }],
+    discovered: [], refreshMinutes: 5,
+    snapshots: [{
+      accountId: 'v1', status: 'ok', plan: '火山方舟 · 2 个套餐', fetchedAt: '2026-12-04T06:00:00.000Z',
+      pools: [
+        // Nothing to show: no percent, no counts. This used to render a mostly blank section.
+        { id: 'coding-plan', label: 'Coding Plan', windows: [{ id: 'session', label: '会话' }] },
+        // One real window keeps its pool.
+        { id: 'agent-plan', label: 'Agent Plan', windows: [{ id: '5h', label: '5 小时', remainingPercent: 75 }] },
+      ],
+    }],
+  }
+  const app = boot(seeded)
+  await app.api.apply(app.ctx)
+  const api = Object.fromEntries(['list', 'refresh', 'saveAccount', 'removeAccount', 'importAccount', 'probe']
+    .map(name => [name, async () => (name === 'list' ? { ok: true, value: seeded } : { ok: true, value: {} })]))
+  assert.deepEqual(renderAll(app, api), [], 'the card must render')
+
+  const textOf = node => (node === null || node === undefined ? ''
+    : typeof node === 'string' || typeof node === 'number' ? String(node)
+      : Array.isArray(node) ? node.map(textOf).join('')
+        : typeof node === 'object' ? textOf(node.children) : '')
+  const all = textOf(app.elements)
+  assert.match(all, /5 小时/, 'the window with a figure is shown')
+  assert.doesNotMatch(all, /会话/, 'the window with no figure is dropped')
+  assert.doesNotMatch(all, /Coding Plan/, 'the pool left with nothing is dropped too')
+
+  // With nothing anywhere, the card says so in one line instead of a blank block.
+  const empty = {
+    ...seeded,
+    snapshots: [{ ...seeded.snapshots[0], pools: [{ id: 'coding-plan', label: 'Coding Plan', windows: [{ id: 'session', label: '会话' }] }] }],
+  }
+  const blank = boot(empty)
+  await blank.api.apply(blank.ctx)
+  assert.deepEqual(renderAll(blank, Object.fromEntries(Object.entries(api)
+    .map(([name, fn]) => [name, async () => (name === 'list' ? { ok: true, value: empty } : fn())]))), [], 'the empty card must render')
+  assert.match(textOf(blank.elements), /没有返回可显示的余量数据/, 'the empty card states it in one line')
+})
+
+test('The form offers a dry-run test that queries without saving', async () => {
+  const app = boot(undefined, { view: 'form' })
+  await app.api.apply(app.ctx)
+  const api = Object.fromEntries(['list', 'refresh', 'saveAccount', 'removeAccount', 'importAccount', 'probe', 'testAccount']
+    .map(name => [name, async () => (name === 'list'
+      ? { ok: true, value: { accounts: [], discovered: [], snapshots: [], refreshMinutes: 5 } }
+      : { ok: true, value: {} })]))
+  assert.deepEqual(renderAll(app, api), [], 'the form must render')
+
+  const labels = app.elements.filter(element => element.type === 'button').map(element => element.props['aria-label'])
+  assert.ok(labels.includes('测试获取额度'), 'the dry-run control exists')
+
+  const source = readFileSync(new URL('../client.js', import.meta.url), 'utf8')
+  assert.match(source, /onTest: request => api\.testAccount\(request\)/, 'it calls the host dry-run method')
+  assert.match(source, /测试成功/, 'a successful run reports success')
+  assert.match(source, /测试失败/, 'a failed run reports failure')
+  // A stored credential can be tested without retyping it.
+  assert.match(source, /const missingSecret = \(provider === 'glm' \|\| provider === 'minimax'\) && !secret\.trim\(\) && !initial/,
+    'editing an account keeps the test available without a new secret')
+})
+
+test('Spinners rotate an inner group, so the glyph spins in place', async () => {
+  const seeded = {
+    accounts: [{ id: 'a1', provider: 'glm', title: 'GLM', enabled: true, options: { region: 'cn' }, credentialSource: 'plugin' }],
+    discovered: [], refreshMinutes: 5,
+    snapshots: [{ accountId: 'a1', status: 'ok', plan: 'pro', fetchedAt: '2026-12-04T05:00:00.000Z',
+      pools: [{ id: 'p', label: 'C', windows: [{ id: 's', label: '5h', remainingPercent: 70 }] }] }],
+  }
+  const app = boot(seeded, { busy: { all: true } })
+  await app.api.apply(app.ctx)
+  const api = Object.fromEntries(['list', 'refresh', 'saveAccount', 'removeAccount', 'importAccount', 'probe', 'testAccount']
+    .map(name => [name, async () => (name === 'list' ? { ok: true, value: seeded } : { ok: true, value: {} })]))
+  assert.deepEqual(renderAll(app, api), [], 'the busy state must render')
+
+  const spinners = app.elements.filter(element => element.type === 'svg' && element.props.role === 'status')
+  assert.ok(spinners.length > 0, 'a spinner is present')
+  for (const spinner of spinners) {
+    const direct = (spinner.children ?? []).filter(child => child && child.type === 'animateTransform')
+    assert.equal(direct.length, 0,
+      'a transform on the root <svg> is resolved in CSS pixels, which makes a 13px glyph orbit its corner')
+    const groups = (spinner.children ?? []).filter(child => child && child.type === 'g')
+    assert.equal(groups.length, 1, 'the spinning content sits in one group')
+    const animated = (groups[0].children ?? []).filter(child => child && child.type === 'animateTransform')
+    assert.equal(animated.length, 1, 'the group carries the rotation')
+    // The pivot must be the centre of the viewBox, not the origin.
+    const [, cx, cy] = String(animated[0].props.from).split(' ')
+    const box = String(spinner.props.viewBox).split(' ').map(Number)
+    assert.equal(Number(cx), box[2] / 2, 'the pivot x is the centre')
+    assert.equal(Number(cy), box[3] / 2, 'the pivot y is the centre')
+  }
+})
+
+test('The toolbar add control is a symbol rather than a caption', async () => {
+  const seeded = { accounts: [], discovered: [], snapshots: [], refreshMinutes: 5 }
+  const app = boot(seeded)
+  await app.api.apply(app.ctx)
+  const api = Object.fromEntries(['list', 'refresh', 'saveAccount', 'removeAccount', 'importAccount', 'probe', 'testAccount']
+    .map(name => [name, async () => (name === 'list' ? { ok: true, value: seeded } : { ok: true, value: {} })]))
+  assert.deepEqual(renderAll(app, api), [], 'the panel must render')
+
+  const textOf = node => (node === null || node === undefined ? ''
+    : typeof node === 'string' || typeof node === 'number' ? String(node)
+      : Array.isArray(node) ? node.map(textOf).join('')
+        : typeof node === 'object' ? textOf(node.children) : '')
+  const add = app.elements.filter(element => element.type === 'button')
+    .find(element => element.props['aria-label'] === '添加订阅')
+  assert.ok(add, 'the add control keeps its accessible name')
+  assert.equal(textOf(add).trim(), '', 'it shows no caption')
+  const glyphs = (add.children ?? []).filter(child => child && child.type === 'svg')
+  assert.equal(glyphs.length, 1, 'it shows exactly one symbol')
+  const paths = (glyphs[0].children ?? []).filter(child => child && child.type === 'path')
+  assert.equal(paths.length, 1, 'a plus sign is one path')
+  assert.match(String(paths[0].props.d), /M12 5v14M5 12h14/, 'the glyph is a plus')
+})
+
+/** A harness with real state: setters persist and a re-render reads them back. */
+function statefulBoot(seeded, { view = 'accounts', editing, confirm } = {}) {
+  let plugin
+  // The bundle's save path awaits timers, which a bare vm context does not provide.
+  vm.runInNewContext(readFileSync(new URL('../client.js', import.meta.url), 'utf8'),
+    { window: { __ModuleLoader__: { load: value => { plugin = value } }, confirm }, setTimeout, clearTimeout })
+  const els = []
+  const components = []
+  const registrations = []
+  // Each component owns its hook slots, the way React gives each component its own hook list.
+  // A single global counter hid a real crash: a helper invoked as a plain function (`RawBlock(...)`)
+  // appended its hook to the caller's list, and the panel went white the moment the list changed.
+  const scopes = new Map()
+  // The App panel's first nine hooks are seeded so a test can start from a rendered state.
+  let pendingSeed = [seeded, view, editing, 0, {}, '', false, 'all', 5]
+  let currentScope = null
+  let hookIndex = 0
+  const scope = {
+    effect: fn => fn(),
+    slots: {
+      inject: (name, factory) => { registrations.push([name, factory()]) },
+      register: (definition, component) => { components.push({ name: definition?.name, definition, component }); return definition },
+    },
+    sidebarRight: { openTab: () => {} },
+    sidebarRightTabs: { register: definition => { registrations.push(['tab', definition]); return () => {} } },
+    layout: { selectPanel: () => {} },
+    remote: { codingPlanQuota: {}, get: () => ({ list: async () => ({ ok: true, value: seeded }) }) },
+  }
+  const react = {
+    createElement: (type, props, ...children) => {
+      if (typeof type === 'function') {
+        const merged = { ...(props ?? {}) }
+        merged.children = children.length === 1 ? children[0] : children
+        // A changed `key` remounts a component in React, giving it fresh state; mirror that here.
+        const scopeKey = props && props.key !== undefined ? `${type.name}#${props.key}` : type
+        if (!scopes.has(scopeKey)) scopes.set(scopeKey, { values: pendingSeed ?? [], lastUsed: 0 })
+        pendingSeed = null
+        const scope = scopes.get(scopeKey)
+        const outerScope = currentScope
+        const outerIndex = hookIndex
+        currentScope = scope
+        hookIndex = 0
+        let rendered
+        try {
+          rendered = type(merged)
+        } finally {
+          const used = hookIndex
+          currentScope = outerScope
+          hookIndex = outerIndex
+          // React's own rule, and the one that produced the white screen: the hook list must be
+          // identical on every render. Both a longer and a shorter list unmount the whole tree.
+          if (scope.lastUsed > 0 && used !== scope.lastUsed) {
+            throw new Error(`Rendered ${used > scope.lastUsed ? 'more' : 'fewer'} hooks than during the previous render: ${used} vs ${scope.lastUsed} in ${type.name || 'component'}`)
+          }
+          scope.lastUsed = used
+        }
+        return rendered
+      }
+      const element = { type, props: props ?? {}, children }
+      els.push(element)
+      return element
+    },
+    useEffect() { hookIndex += 1 },
+    useRef(initial) {
+      const scope = currentScope
+      const at = hookIndex++
+      if (at >= scope.values.length) scope.values.push({ current: initial })
+      return scope.values[at]
+    },
+    useState(initial) {
+      const scope = currentScope
+      const at = hookIndex++
+      if (at >= scope.values.length) scope.values.push(initial)
+      const set = value => { scope.values[at] = typeof value === 'function' ? value(scope.values[at]) : value }
+      return [scope.values[at], set]
+    },
+  }
+  const api = plugin.factory(name => (name === 'react' ? react : name === 'zod' ? z : null))
+  return {
+    els, scopes, api,
+    async mount(ctx) {
+      await api.apply(ctx ?? { effect: fn => fn(), remote: { $mount: async () => {} }, inject: (_names, fn) => fn(scope) })
+    },
+    render(hostApi) {
+      els.length = 0
+      // Only the panel body: the menu glyph and the handoff are not part of the page under test.
+      // Rendered through createElement so the panel gets a hook scope like any other component.
+      for (const { name, component } of components) {
+        if (name !== 'sidebar.right.pane.tab') continue
+        react.createElement(component, { api: hostApi, wide: true, open() {} })
+      }
+      return els
+    },
+  }
+}
+
+test('Saving an account re-queries every account, so the rest of the panel is not left blank', async () => {
+  const accounts = [
+    { id: 'a1', provider: 'glm', title: 'GLM', enabled: true, options: { region: 'cn' }, credentialSource: 'plugin' },
+    { id: 'a2', provider: 'minimax', title: 'MiniMax', enabled: true, options: { region: 'cn' }, credentialSource: 'plugin' },
+  ]
+  const snapshotOf = (id, percent) => ({ accountId: id, status: 'ok', plan: 'plan', fetchedAt: '2026-12-04T05:00:00.000Z',
+    pools: [{ id: 'p', label: 'C', windows: [{ id: 's', label: `${id}-窗口`, remainingPercent: percent }] }] })
+  const seeded = { accounts, discovered: [], refreshMinutes: 5, snapshots: [snapshotOf('a1', 70), snapshotOf('a2', 40)] }
+
+  // A write reloads the plugin, whose snapshot cache is in memory: the next list reports `idle`.
+  let reloaded = false
+  const refreshCalls = []
+  const host = {
+    // `api.*` already unwraps the host envelope, so these resolve to the payload itself.
+    list: async () => ({
+      accounts: reloaded ? [...accounts, { id: 'a3', provider: 'kimi', title: 'Kimi', enabled: true, options: {}, credentialSource: 'plugin' }] : accounts,
+      discovered: [], refreshMinutes: 5,
+      snapshots: reloaded
+        ? [...accounts, { id: 'a3' }].map(row => ({ accountId: row.id, status: 'idle', pools: [] }))
+        : seeded.snapshots,
+    }),
+    saveAccount: async () => { reloaded = true; return { ok: true, id: 'a3' } },
+    refresh: async request => {
+      refreshCalls.push(request)
+      // Only the accounts actually asked for come back refreshed.
+      const ids = request?.accountId ? [request.accountId] : ['a1', 'a2', 'a3']
+      return { snapshots: ids.map((id, index) => snapshotOf(id, 70 - index * 5)) }
+    },
+    removeAccount: async () => ({ ok: true, value: {} }),
+    importAccount: async () => ({ ok: true, value: {} }),
+    probe: async () => ({ ok: true, value: {} }),
+    testAccount: async () => ({ ok: true, value: {} }),
+  }
+
+  const app = statefulBoot(seeded, { view: 'form' })
+  await app.mount()
+  app.render(host)
+  const form = app.els.find(element => element.type === 'form')
+  assert.ok(form, 'the form is mounted')
+  await form.props.onSubmit({ preventDefault() {} })
+  app.render(host)
+
+  assert.equal(refreshCalls.length, 1, 'exactly one refresh follows a save')
+  assert.equal(refreshCalls[0]?.accountId, undefined,
+    'the refresh must cover every account, not only the saved one — the reload emptied the cache')
+
+  const textOf = node => (node === null || node === undefined ? ''
+    : typeof node === 'string' || typeof node === 'number' ? String(node)
+      : Array.isArray(node) ? node.map(textOf).join('')
+        : typeof node === 'object' ? textOf(node.children) : '')
+  const panel = textOf(app.els)
+  for (const probe of ['a1-窗口', 'a2-窗口']) {
+    assert.match(panel, new RegExp(probe), `${probe} still shows after the save`)
+  }
+})
+
+test('Volcengine asks for the plan family by hand instead of probing for it', async () => {
+  const app = boot(undefined, { view: 'form', provider: 'volcano' })
+  await app.api.apply(app.ctx)
+  const api = Object.fromEntries(['list', 'refresh', 'saveAccount', 'removeAccount', 'importAccount', 'probe', 'testAccount']
+    .map(name => [name, async () => ({ ok: true, value: { accounts: [], discovered: [], snapshots: [], refreshMinutes: 5 } })]))
+  assert.deepEqual(renderAll(app, api), [], 'the Volcengine form must render')
+
+  const textOf = node => (node === null || node === undefined ? ''
+    : typeof node === 'string' || typeof node === 'number' ? String(node)
+      : Array.isArray(node) ? node.map(textOf).join('')
+        : typeof node === 'object' ? textOf(node.children) : '')
+  const options = app.elements.filter(element => element.type === 'option')
+  const values = options.map(option => option.props.value)
+  assert.ok(!values.includes('auto'), 'the auto-probe choice is gone')
+  assert.ok(values.includes('coding-plan') && values.includes('agent-plan'), 'the concrete plans are offered')
+  const placeholder = options.find(option => option.props.value === '')
+  assert.ok(placeholder, 'an unselected placeholder is offered')
+  assert.equal(placeholder.props.disabled, true, 'the placeholder cannot be chosen')
+  assert.match(textOf(placeholder), /请选择套餐类型/, 'the placeholder names what to do')
+
+  const buttons = app.elements.filter(element => element.type === 'button')
+  const save = buttons.find(button => button.props['aria-label'] === '保存订阅')
+  assert.equal(save.props.disabled, true, 'saving is blocked until a plan is picked')
+  assert.match(textOf(app.elements), /请手动选择你的火山方舟套餐类型/, 'the form explains why')
+})
+
+/** The card order, read from the edit controls, which are one per card in render order. */
+function cardOrder(els) {
+  return els
+    .filter(element => element.type === 'button' && String(element.props['aria-label']).startsWith('编辑'))
+    .map(element => element.props['aria-label'].slice(2))
+}
+
+test('Sorting reorders cards by the tightest remaining window', async () => {
+  const accounts = [
+    { id: 'a1', provider: 'glm', title: 'GLM', enabled: true, options: { region: 'cn' }, credentialSource: 'plugin' },
+    { id: 'a2', provider: 'minimax', title: 'MiniMax', enabled: true, options: { region: 'cn' }, credentialSource: 'plugin' },
+  ]
+  const seeded = {
+    accounts, discovered: [], refreshMinutes: 5,
+    snapshots: [
+      { accountId: 'a1', status: 'ok', plan: 'p', fetchedAt: '2026-12-04T05:00:00.000Z',
+        pools: [{ id: 'p', label: 'C', windows: [{ id: 's', label: '5h', remainingPercent: 72 }] }] },
+      { accountId: 'a2', status: 'ok', plan: 'p', fetchedAt: '2026-12-04T05:00:00.000Z',
+        pools: [{ id: 'p', label: 'C', windows: [{ id: 's', label: '5h', remainingPercent: 24 }] }] },
+    ],
+  }
+  const host = {
+    list: async () => seeded, refresh: async () => ({ snapshots: [] }),
+    saveAccount: async () => ({ ok: true }), removeAccount: async () => ({ ok: true }),
+    importAccount: async () => ({ ok: true }), probe: async () => ({ ok: true }), testAccount: async () => ({ ok: true }),
+  }
+  const app = statefulBoot(seeded)
+  await app.mount()
+  app.render(host)
+  assert.deepEqual(cardOrder(app.els), ['GLM', 'MiniMax'], 'the configured order is the default')
+
+  const select = app.els.find(element => element.type === 'select' && element.props['aria-label'] === '排序方式')
+  assert.ok(select, 'the toolbar offers a sort control')
+  select.props.onChange({ target: { value: 'low' } })
+  app.render(host)
+  assert.deepEqual(cardOrder(app.els), ['MiniMax', 'GLM'], 'least remaining first')
+
+  select.props.onChange({ target: { value: 'high' } })
+  app.render(host)
+  assert.deepEqual(cardOrder(app.els), ['GLM', 'MiniMax'], 'most remaining first')
+
+  select.props.onChange({ target: { value: 'name' } })
+  app.render(host)
+  assert.deepEqual(cardOrder(app.els), ['GLM', 'MiniMax'], 'alphabetical')
+})
+
+test('A card folds to one line and the toolbar folds every card at once', async () => {
+  const accounts = [
+    { id: 'a1', provider: 'glm', title: 'GLM', enabled: true, options: { region: 'cn' }, credentialSource: 'plugin' },
+    { id: 'a2', provider: 'minimax', title: 'MiniMax', enabled: true, options: { region: 'cn' }, credentialSource: 'plugin' },
+  ]
+  const seeded = {
+    accounts, discovered: [], refreshMinutes: 5,
+    snapshots: [
+      { accountId: 'a1', status: 'ok', plan: 'p', fetchedAt: '2026-12-04T05:00:00.000Z',
+        pools: [{ id: 'p', label: 'C', windows: [{ id: 's', label: '5h-窗口', remainingPercent: 72 }] }] },
+      { accountId: 'a2', status: 'ok', plan: 'p', fetchedAt: '2026-12-04T05:00:00.000Z',
+        pools: [{ id: 'p', label: 'C', windows: [{ id: 's', label: 'm-窗口', remainingPercent: 24 }] }] },
+    ],
+  }
+  const host = {
+    list: async () => seeded, refresh: async () => ({ snapshots: [] }),
+    saveAccount: async () => ({ ok: true }), removeAccount: async () => ({ ok: true }),
+    importAccount: async () => ({ ok: true }), probe: async () => ({ ok: true }), testAccount: async () => ({ ok: true }),
+  }
+  const textOf = node => (node === null || node === undefined ? ''
+    : typeof node === 'string' || typeof node === 'number' ? String(node)
+      : Array.isArray(node) ? node.map(textOf).join('')
+        : typeof node === 'object' ? textOf(node.children) : '')
+  const button = (els, label) => els.find(element => element.type === 'button' && element.props['aria-label'] === label)
+
+  // Each expanded card carries a "获取时间" line; a folded one does not. Counting it is a reliable
+  // way to tell folded cards from expanded ones, since the folded summary repeats a window label.
+  // `els` records every element including children, so walk from the outermost one only.
+  const panelText = els => textOf(els[els.length - 1])
+  const expandedCount = els => (panelText(els).match(/获取时间/g) || []).length
+
+  const app = statefulBoot(seeded)
+  await app.mount()
+  app.render(host)
+  assert.equal(expandedCount(app.els), 2, 'both cards start expanded')
+
+  button(app.els, '折叠GLM').props.onClick()
+  app.render(host)
+  const folded = panelText(app.els)
+  assert.equal(expandedCount(app.els), 1, 'only the other card is still expanded')
+  assert.match(folded, /GLM/, 'the folded card keeps its title')
+  assert.match(folded, /剩余/, 'the folded card keeps one line of signal')
+  assert.match(folded, /72%/, 'the folded line carries the tightest percentage')
+  assert.ok(button(app.els, '展开GLM'), 'the control now offers to expand')
+
+  button(app.els, '全部折叠').props.onClick()
+  app.render(host)
+  assert.equal(expandedCount(app.els), 0, 'every card is folded')
+  assert.ok(button(app.els, '全部展开'), 'the toolbar now offers to expand everything')
+
+  button(app.els, '全部展开').props.onClick()
+  app.render(host)
+  assert.equal(expandedCount(app.els), 2, 'expanding everything restores the rows')
+})
+
+test('The left-menu row hands off to the docked sidebar and puts the conversation back', async () => {
+  const app = boot(undefined, { effects: true })
+  await app.api.apply(app.ctx)
+  const calls = []
+  app.scope.sidebarRight.openTab = kind => { calls.push(['openTab', kind]) }
+  app.scope.layout.selectPanel = id => { calls.push(['selectPanel', id]) }
+
+  const handoff = app.components.find(entry => entry.name === 'main')
+  assert.ok(handoff, 'the menu row resolves to a main entry')
+  const api = { list: async () => ({ ok: true, value: { accounts: [], discovered: [], snapshots: [], refreshMinutes: 5 } }) }
+  handoff.component({ ...handoff.definition.inject(), api })
+
+  // Two things must hold. The dock publishes its on-screen Session only when `activePanelId` is
+  // null, so the column must be handed back with `null` rather than the conversation panel's id;
+  // and that must happen before the tab is requested.
+  assert.deepEqual(calls, [['selectPanel', null], ['openTab', 'coding-plan-quota']],
+    'the centre column returns to the conversation first, then the dock opens the tab')
+})
+
+test('Every remote method the panel calls is actually mounted', async () => {
+  // The "测试获取" button once called `api.testAccount` while the client's method list still held
+  // six entries, so the proxy handed the UI `undefined` and the user met a bare TypeError. Reading
+  // the call sites back keeps that mismatch impossible to ship again.
+  const source = readFileSync(new URL('../client.js', import.meta.url), 'utf8')
+  const called = new Set([
+    ...[...source.matchAll(/\bapi\.([a-zA-Z][\w]*)\s*\(/g)].map(match => match[1]),
+    ...[...source.matchAll(/\bmutate\(\s*'([a-zA-Z][\w]*)'/g)].map(match => match[1]),
+  ])
+  assert.ok(called.size >= 6, `found the call sites, got ${called.size}`)
+
+  const app = boot()
+  await app.api.apply(app.ctx)
+  const mounted = new Set(app.descriptors().map(descriptor => descriptor.method ?? descriptor.name))
+  for (const name of called) assert.ok(mounted.has(name), `api.${name} is mounted by the namespace`)
+})
+
+const flatText = node => (node === null || node === undefined ? ''
+  : typeof node === 'string' || typeof node === 'number' ? String(node)
+    : Array.isArray(node) ? node.map(flatText).join('')
+      : typeof node === 'object' ? flatText(node.children) : '')
+
+test('A successful test fetch shows a preview and the raw remote payload', async () => {
+  const seeded = {
+    accounts: [{ id: 'a1', provider: 'glm', title: 'GLM', enabled: true, options: { region: 'cn' }, credentialSource: 'plugin' }],
+    discovered: [], refreshMinutes: 5,
+    snapshots: [{ accountId: 'a1', status: 'ok', plan: 'Pro', fetchedAt: '2026-12-04T05:00:00.000Z', pools: [] }],
+  }
+  const app = statefulBoot(seeded, { view: 'form' })
+  await app.mount()
+
+  const payload = {
+    ok: true, plan: 'Coding Plan 专业版',
+    pools: [{ id: 'p', label: 'Coding Plan', windows: [{ id: 'w', label: '5 小时', remainingPercent: 62, resetAt: '2026-12-04T10:00:00.000Z' }] }],
+  }
+  const host = {
+    list: async () => seeded, refresh: async () => ({ snapshots: [] }),
+    saveAccount: async () => ({}), removeAccount: async () => ({}),
+    importAccount: async () => ({}), probe: async () => ({}),
+    testAccount: async () => payload,
+  }
+  app.render(host)
+
+  const button = app.els.find(element => element.type === 'button' && element.props['aria-label'] === '测试获取额度')
+  assert.ok(button, 'the form offers a test fetch')
+  await button.props.onClick()
+  app.render(host)
+
+  const text = flatText(app.els[app.els.length - 1])
+  assert.match(text, /测试成功/, 'the verdict is shown')
+  assert.match(text, /预览/, 'the result is previewed as a card')
+  assert.match(text, /剩余 62%/, 'the preview carries the parsed figure')
+  assert.match(text, /Remote 原文/, 'the raw payload is offered alongside it')
+
+  // The raw block is collapsed until asked for, so the panel stays readable.
+  assert.doesNotMatch(text, /"remainingPercent"/, 'the payload starts collapsed')
+  app.els.find(element => element.type === 'button' && element.props['aria-label'] === '展开原文').props.onClick()
+  app.render(app.host)
+  assert.match(flatText(app.els[app.els.length - 1]), /"remainingPercent"/, 'expanding reveals the exact payload')
+})
+
+test('Every component the panel renders is defined', () => {
+  // `h(DebugPanel, …)` with no `DebugPanel` anywhere is a ReferenceError, and a ReferenceError
+  // during render unmounts the whole tree — a white screen with no clue where it came from. The
+  // button that reached it sat unclicked for several releases.
+  const source = readFileSync(new URL('../client.js', import.meta.url), 'utf8')
+  const used = new Set([...source.matchAll(/\bh\(([A-Z]\w*)\s*[,)]/g)].map(match => match[1]))
+  const defined = new Set([
+    ...[...source.matchAll(/function ([A-Z]\w*)\s*\(/g)].map(match => match[1]),
+    ...[...source.matchAll(/(?:const|let|var) ([A-Z]\w*)\s*=/g)].map(match => match[1]),
+  ])
+  assert.ok(used.size >= 8, `found the rendered components, got ${used.size}`)
+  for (const name of used) assert.ok(defined.has(name), `${name} is defined in client.js`)
+})
+
+test('The advanced section opens a debug panel instead of crashing', async () => {
+  const seeded = {
+    accounts: [{ id: 'a1', provider: 'glm', title: 'GLM', enabled: true, options: { region: 'cn' }, credentialSource: 'plugin', credentialRef: 'CODING_PLAN_QUOTA_A1' }],
+    discovered: [], refreshMinutes: 5,
+    snapshots: [{ accountId: 'a1', status: 'ok', plan: 'Pro', fetchedAt: '2026-12-04T05:00:00.000Z', pools: [] }],
+  }
+  const host = {
+    list: async () => seeded, refresh: async () => ({ snapshots: [] }),
+    saveAccount: async () => ({}), removeAccount: async () => ({}),
+    importAccount: async () => ({}), probe: async () => ({}), testAccount: async () => ({}),
+  }
+  const app = statefulBoot(seeded, { view: 'form', editing: seeded.accounts[0] })
+  await app.mount()
+  app.render(host)
+  assert.doesNotMatch(flatText(app.els[app.els.length - 1]), /调试信息/, 'the panel starts closed')
+
+  const toggle = app.els.find(element => element.type === 'button' && element.props['aria-label'] === '查看调试信息')
+  assert.ok(toggle, 'the advanced section offers a debug toggle')
+  toggle.props.onClick()
+  app.render(host)
+
+  const text = flatText(app.els[app.els.length - 1])
+  assert.match(text, /调试信息/, 'the debug panel opens')
+  assert.match(text, /CODING_PLAN_QUOTA_A1/, 'it shows the credential reference')
+  assert.doesNotMatch(text, /sk-|AKID|SECRET/, 'it never shows a secret')
+
+  app.els.find(element => element.type === 'button' && element.props['aria-label'] === '关闭调试信息').props.onClick()
+  app.render(host)
+  assert.doesNotMatch(flatText(app.els[app.els.length - 1]), /调试信息/, 'and closes again')
+})
+
+test('A transport 404 names the host restart instead of suggesting a retry', async () => {
+  // The gateway answers only endpoints the typert registry holds, and the typert loader caches a
+  // package's imported manifest until the host restarts. After the plugin gained `testAccount`,
+  // the still-running host kept the six-method manifest, so the call answered HTTP 404 — and the
+  // panel told the user to refresh, which can never help. The hint must name the real remedy.
+  const seeded = {
+    accounts: [{ id: 'a1', provider: 'glm', title: 'GLM', enabled: true, options: { region: 'cn' }, credentialSource: 'plugin' }],
+    discovered: [], refreshMinutes: 5, snapshots: [],
+  }
+  const host = {
+    list: async () => seeded, refresh: async () => ({ snapshots: [] }),
+    saveAccount: async () => ({}), removeAccount: async () => ({}), importAccount: async () => ({}), probe: async () => ({}),
+    testAccount: async () => { throw new Error('client api: codingPlanQuota/testAccount failed: transport failure for /api/codingPlanQuota/testAccount: HTTP 404') },
+  }
+  const app = statefulBoot(seeded, { view: 'form', editing: seeded.accounts[0] })
+  await app.mount()
+  app.render(host)
+  await app.els.find(element => element.type === 'button' && element.props['aria-label'] === '测试获取额度').props.onClick()
+  app.render(host)
+
+  const text = flatText(app.els[app.els.length - 1])
+  assert.match(text, /测试失败/, 'the verdict is shown')
+  assert.match(text, /HTTP 404/, 'the original error text is kept for the record')
+  assert.match(text, /重启 DSH/, 'the hint names the actual remedy')
+  assert.match(text, /systemctl --user restart dsh-web/, 'with the exact command')
+  assert.doesNotMatch(text, /点刷新重试/, 'the misleading retry advice is gone for this case')
+})
+
+/**
+ * Walk a function body and report hook-rule violations that only bite on a later render: a hook
+ * reached conditionally (a `return` ahead of it at the body's own level) or from a nested scope.
+ * Strings and comments are skipped — an "early return" in a comment is not a return.
+ */
+function hookProblems(name, body) {
+  const problems = []
+  const tokens = []
+  let depth = 0
+  for (let i = 0; i < body.length;) {
+    const rest = body.slice(i)
+    const two = body.slice(i, i + 2)
+    if (two === '//') { i = body.indexOf('\n', i); if (i < 0) break; continue }
+    if (two === '/*') { i = body.indexOf('*/', i + 2); if (i < 0) break; i += 2; continue }
+    const quote = body[i]
+    if (quote === "'" || quote === '"' || quote === '`') {
+      i += 1
+      while (i < body.length && body[i] !== quote) { if (body[i] === '\\') i += 1; i += 1 }
+      i += 1; continue
+    }
+    if (body[i] === '{') depth += 1
+    else if (body[i] === '}') depth -= 1
+    else if (/^return\b/.test(rest)) tokens.push({ kind: 'return', at: i, depth })
+    else { const hook = rest.match(/^(useState|useEffect|useRef)\b/); if (hook) tokens.push({ kind: 'hook', name: hook[1], at: i, depth }) }
+    i += 1
+  }
+  const hooks = tokens.filter(token => token.kind === 'hook')
+  if (hooks.length === 0) return problems
+  const lastHook = hooks[hooks.length - 1]
+  for (const token of tokens) {
+    if (token.kind === 'hook' && token.depth !== 0) problems.push(`${name}: ${token.name} is called from a nested scope`)
+    if (token.kind === 'return' && token.depth === 0 && token.at < lastHook.at) problems.push(`${name}: a return precedes ${lastHook.name}`)
+  }
+  return problems
+}
+
+test('No component calls a hook conditionally or from a nested scope', () => {
+  const source = readFileSync(new URL('../client.js', import.meta.url), 'utf8')
+  const problems = []
+  const hooked = []
+  for (const match of source.matchAll(/^ {4}function ([A-Za-z]\w*)\s*\([^)]*\)\s*\{/gm)) {
+    let index = match.index + match[0].length
+    const start = index
+    let depth = 1
+    while (depth && index < source.length) {
+      const char = source[index]
+      if (char === '{') depth += 1
+      else if (char === '}') depth -= 1
+      index += 1
+    }
+    const body = source.slice(start, index - 1)
+    if (!/\b(useState|useEffect|useRef)\s*\(/.test(body)) continue
+    hooked.push(match[1])
+    problems.push(...hookProblems(match[1], body))
+    // Rendering a component means `h(Name, …)`; calling `Name(…)` inlines its hooks into the caller.
+    for (const call of source.matchAll(new RegExp(`(?<![\\w.])${match[1]}\\s*\\(\\s*\\{`, 'g'))) {
+      if (!/function\s+$/.test(source.slice(Math.max(0, call.index - 9), call.index))) {
+        problems.push(`${match[1]}: called directly instead of rendered through h()`)
+      }
+    }
+  }
+  assert.ok(hooked.length >= 5, `found the hook-using components, got ${hooked.length}`)
+  assert.deepEqual(problems, [])
+})
+
+test('Walking every reachable panel state never throws', async () => {
+  const seeded = {
+    accounts: [
+      { id: 'g', provider: 'glm', title: '智谱', enabled: true, options: { region: 'cn' }, credentialRef: 'CODING_PLAN_QUOTA_G', credentialSource: 'plugin' },
+      { id: 'k', provider: 'kimi', title: 'Kimi', enabled: true, options: { region: 'cn' }, credentialRef: 'CODING_PLAN_QUOTA_K', credentialSource: 'plugin' },
+      { id: 'm', provider: 'minimax', title: 'MiniMax', enabled: false, options: { region: 'cn' }, credentialRef: 'CODING_PLAN_QUOTA_M', credentialSource: 'plugin' },
+      { id: 'v', provider: 'volcano', title: '火山', enabled: true, options: { product: 'coding-plan', auth: 'aksk' }, credentialRef: 'CODING_PLAN_QUOTA_V', credentialSource: 'plugin' },
+    ],
+    discovered: [{ id: 'dsh-glm', route: 'glm-route', provider: 'glm', region: 'cn', title: 'DSH GLM', credentialRef: 'GLM_API_KEY', configured: true, masked: 'sk-…', imported: false }],
+    refreshMinutes: 5,
+    snapshots: [
+      { accountId: 'g', status: 'ok', plan: 'Pro', fetchedAt: '2026-12-04T05:00:00.000Z', pools: [{ id: 'p', label: 'Coding Plan', windows: [
+        { id: 'w1', label: '5 小时', remainingPercent: 62, used: 38, total: 100, resetAt: '2026-12-04T10:00:00.000Z' },
+        { id: 'w2', label: '每周', resetAt: '2026-12-06T00:00:00.000Z' }] }] },
+      { accountId: 'k', status: 'error', fetchedAt: '2026-12-04T05:00:00.000Z', pools: [], error: { code: 'unauthorized', message: 'Key 无效' } },
+      { accountId: 'm', status: 'idle', pools: [] },
+      { accountId: 'v', status: 'ok', plan: 'Coding Plan', fetchedAt: '2026-12-04T05:00:00.000Z', pools: [{ id: 'p', label: 'Coding Plan', windows: [
+        { id: 'w', label: '每周', remainingPercent: 24, resetAt: '2026-12-06T00:00:00.000Z' }] }] },
+    ],
+  }
+  let testAnswer = async () => ({ ok: true, plan: 'Pro', pools: [], raw: { ok: true } })
+  const host = {
+    list: async () => seeded,
+    refresh: async () => ({ snapshots: [] }),
+    probe: async () => ({ kimi: { configured: true }, volcano: { configured: false, hint: '未安装 arkcli' } }),
+    testAccount: (...args) => testAnswer(...args),
+    saveAccount: async request => (request.account.title.trim() ? { ok: true, id: request.account.id || 'new' } : { ok: false, message: '账号名称不能为空。' }),
+    removeAccount: async () => ({ ok: true }), importAccount: async () => ({ ok: true }),
+  }
+  const app = statefulBoot(seeded, { confirm: () => true })
+  await app.mount()
+  const root = () => app.els[app.els.length - 1]
+  const render = () => { app.render(host); return root() }
+  const byLabel = label => app.els.find(e => e.type === 'button' && e.props['aria-label'] === label)
+  const selects = () => app.els.filter(e => e.type === 'select')
+  // Options may be passed to h() as one array (valid React children); flatten one level to read them.
+  const optionsOf = select => (select.children || []).flat().filter(o => o?.type === 'option')
+  const optionTexts = select => optionsOf(select).map(o => flatText(o))
+  const failures = [], steps = []
+  const step = async (name, run) => {
+    try { await run(); render(); steps.push(name) } catch (error) { failures.push(`${name}: ${error?.stack || error}`) }
+  }
+  const click = async label => { const b = byLabel(label); if (!b) throw new Error(`no button ${label}`); if (b.props.disabled) return 'disabled'; await b.props.onClick(); }
+
+  render()
+  // A. Accounts view
+  for (const pill of ['智谱 GLM 1', 'Kimi Code 1', 'MiniMax 1', '火山方舟 1', '全部 4']) await step(`pill ${pill}`, () => click(pill))
+  const sort = () => selects().find(e => e.props['aria-label'] === '排序方式')
+  for (const mode of ['low', 'high', 'name', 'default']) await step(`sort ${mode}`, () => sort().props.onChange({ target: { value: mode } }))
+  for (const label of ['全部折叠', '全部展开', '折叠Kimi', '展开Kimi']) await step(label, () => click(label))
+  await step('refresh 智谱', () => click('刷新智谱'))
+  await step('refresh all', () => click('刷新全部'))
+  await step('import DSH GLM', () => click('导入DSH GLM'))
+
+  // B. Edit each existing account: debug panel, every test outcome, raw expand/collapse, cancel
+  for (const title of ['智谱', 'Kimi', 'MiniMax', '火山']) {
+    await step(`edit ${title}`, () => click(`编辑${title}`))
+    for (const label of ['查看调试信息', '复制调试信息', '关闭调试信息']) await step(`${title} ${label}`, () => click(label))
+    const outcomes = [
+      ['ok+pools', async () => ({ ok: true, plan: 'Pro', pools: [{ id: 'p', label: 'Coding Plan', windows: [{ id: 'w', label: '5 小时', remainingPercent: 62, resetAt: '2026-12-04T10:00:00.000Z' }] }] })],
+      ['ok empty', async () => ({ ok: true, pools: [] })],
+      ['host error', async () => ({ ok: false, error: { code: 'unauthorized', message: 'Key 无效' } })],
+      ['404', async () => { throw new Error('client api: codingPlanQuota/testAccount failed: transport failure for /api/codingPlanQuota/testAccount: HTTP 404') }],
+      ['plain throw', async () => { throw new Error('boom') }],
+      ['undefined', async () => undefined],
+    ]
+    for (const [name, answer] of outcomes) {
+      testAnswer = answer
+      await step(`${title} test ${name}`, () => click('测试获取额度'))
+      if (/测试成功|测试失败/.test(flatText(root()))) {
+        // The raw block only exists when the host answered something; a bare `undefined` has none.
+        if (byLabel('展开原文')) {
+          await step(`${title} raw expand`, () => click('展开原文'))
+          await step(`${title} raw collapse`, () => click('收起原文'))
+        }
+        await step(`${title} close test`, () => click('关闭测试结果'))
+      }
+    }
+    await step(`cancel ${title}`, () => click('取消'))
+  }
+
+  // C. Add-new form: every provider, volcano product/auth, region, probe, save failure then success
+  await step('add', () => click('添加订阅'))
+  // The header's sort select is still mounted in form view, so find the provider select by its options.
+  const providerSelect = () => selects().find(e => optionTexts(e).includes('智谱 GLM'))
+  const formSelects = () => selects().filter(e => e.props['aria-label'] !== '排序方式' && e !== providerSelect())
+  for (const provider of ['kimi', 'minimax', 'volcano', 'glm']) {
+    await step(`provider ${provider}`, () => providerSelect().props.onChange({ target: { value: provider } }))
+    for (const select of formSelects()) {
+      for (const option of optionsOf(select)) {
+        if (option.props.disabled || option.props.value === select.props.value) continue
+        await step(`${provider} select "${flatText(option)}"`, () => select.props.onChange({ target: { value: option.props.value } }))
+      }
+    }
+    if (provider === 'kimi' || provider === 'volcano') await step(`probe ${provider}`, () => click('检测本机登录态'))
+  }
+  const submit = () => app.els.find(e => e.type === 'form').props.onSubmit({ preventDefault() {} })
+  await step('save without title', submit)
+  await step('save with title', async () => {
+    const title = app.els.find(e => e.type === 'input' && e.props.type !== 'password' && e.props.value === '')
+    await title.props.onChange({ target: { value: '新账号' } })
+    await submit()
+  })
+  if (byLabel('取消')) await step('cancel new', () => click('取消'))
+
+  // D. Delete
+  await step('edit 火山 for delete', () => click('编辑火山'))
+  await step('delete 火山', () => click('删除订阅'))
+
+  assert.deepEqual(failures, [], 'no step may throw')
+  assert.ok(steps.length >= 90, `the walk is thorough, got ${steps.length} steps`)
+})
