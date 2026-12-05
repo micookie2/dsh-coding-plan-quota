@@ -116,6 +116,8 @@ window.__ModuleLoader__.load({
       badge: { display: 'inline-flex', alignItems: 'center', padding: '0 6px', borderRadius: 5, border: `1px solid ${C.border}`, color: C.sub, fontSize: 9.5, fontWeight: 400, whiteSpace: 'nowrap' },
       secHead: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, borderTop: `1px solid ${C.borderSoft}`, paddingTop: 6 },
       secTitle: { fontWeight: 600, fontSize: 11.5, color: C.text },
+      secLead: { display: 'flex', alignItems: 'baseline', gap: 8, flex: '1 1 auto', minWidth: 0 },
+      secTrail: { display: 'flex', alignItems: 'baseline', justifyContent: 'flex-end', gap: 8, marginLeft: 'auto', minWidth: 0, flexWrap: 'wrap' },
       win: { display: 'flex', flexDirection: 'column', gap: 4, padding: '4px 0' },
       bar: { position: 'relative', height: 7, background: HATCH, borderRadius: 99, overflow: 'hidden' },
       metaInline: { fontSize: 10, color: C.sub, textAlign: 'right', fontVariantNumeric: 'tabular-nums' },
@@ -192,6 +194,9 @@ window.__ModuleLoader__.load({
         h(Spinner, { size: 20, label: '正在右侧打开' }),
         h('div', null, '正在右侧打开…'))
     }
+
+    /** The dock chip's live label; the chip already names the panel, so the body carries no h1. */
+    function TabTitle() { return h('span', null, PANEL_TITLE) }
 
     /** Left-menu glyph: bars, sized by the menu row rather than fixed. */
     function QuotaIcon({ size = 16 }) {
@@ -281,6 +286,21 @@ window.__ModuleLoader__.load({
         },
       }
     }
+    /**
+     * Drop every `undefined` value, recursively, before anything is sent.
+     *
+     * The gateway's boundary check asserts each argument is JSON-safe and rejects `undefined` outright
+     * ("undefined is not JSON-safe"), while a JSON round trip would have silently dropped the key. The
+     * form built `credentialRef: undefined` for plugin-owned accounts, so the whole save was refused
+     * with the opaque "failed boundary validation" — the field name and reason never reach the UI.
+     */
+    const jsonSafe = value => {
+      if (Array.isArray(value)) return value.map(jsonSafe)
+      if (value === null || typeof value !== 'object') return value
+      const out = {}
+      for (const [key, item] of Object.entries(value)) if (item !== undefined) out[key] = jsonSafe(item)
+      return out
+    }
     const advice = code => ({
       unauthorized: 'Key 无效或不是 Coding Plan 订阅 Key，请到供应商控制台确认套餐与 Key。',
       'missing-credential': '这个账号还没有可用凭据，请编辑并填入 Key（Kimi/火山可先检测本机登录态）。',
@@ -298,9 +318,16 @@ window.__ModuleLoader__.load({
      * method this build knows means the host still runs the previous manifest: refreshing cannot
      * help, only a restart can. Say so, with the command, instead of the generic retry line.
      */
-    const staleHostHint = message => /\bHTTP 404\b/.test(String(message ?? ''))
-      ? '宿主还没有这个方法的路由：插件更新后，宿主仍缓存着旧的方法表（按包名缓存，重启才失效）。请重启 DSH：systemctl --user restart dsh-web，再刷新页面。'
-      : undefined
+    const staleHostHint = message => {
+      const text = String(message ?? '')
+      if (/\bHTTP 404\b/.test(text)) {
+        return '宿主还没有这个方法的路由：插件更新后，宿主仍缓存着旧的方法表（按包名缓存，重启才失效）。请重启 DSH 后刷新页面。'
+      }
+      if (/failed boundary validation/.test(text)) {
+        return '请求被宿主的校验拒绝。若插件刚更新过，宿主可能仍缓着重启前的方法表——重启 DSH 后重试；否则检查表单取值（如刷新间隔需在 1–1440 之间）。'
+      }
+      return undefined
+    }
     const adviceFor = (error, message) => staleHostHint(message) || advice(error?.code)
     const TIME = new Intl.DateTimeFormat('zh-CN', {
       year: 'numeric', month: '2-digit', day: '2-digit',
@@ -480,13 +507,20 @@ window.__ModuleLoader__.load({
             ]
             : h('span', { style: S.metaInline }, snapshot?.error ? '查询失败' : '暂无余量数据'),
           snapshot?.error && h('span', { style: { ...S.metaInline, color: C.danger } }, snapshot.error.message)),
+        // The fetch time sits beside the section title, not on a row of its own: a docked card is
+        // narrow, and a lone timestamp line spent a whole row on a dozen characters. The lead group
+        // may wrap internally, so the refresh button is never pushed out of the card.
         !folded && h('div', { style: S.secHead },
-          h('span', { style: S.secTitle }, '用量'),
+          h('div', { style: S.secLead },
+            h('span', { style: S.secTitle }, '用量'),
+            // The trail group takes the row's remaining space with `margin-left: auto`, so the time
+            // sits flush against the refresh button rather than beside the title.
+            h('div', { style: S.secTrail },
+              !account.enabled && h('span', { style: { ...S.metaInline, color: C.warn } }, '已停用自动查询'),
+              h('span', { style: S.metaInline, title: '最近一次获取用量的时间' },
+                snapshot?.fetchedAt ? `获取时间 ${formatTime(snapshot.fetchedAt)}` : '尚未获取'))),
           Button({ label: `刷新${account.title}`, compact: true, iconOnly: true, disabled: busy || !account.enabled, onClick: () => onRefresh(account.id) },
             h(RefreshIcon, { spinning: busy, label: `${account.title} 正在刷新` }))),
-        !folded && h('div', { style: S.meta },
-          h('span', null, snapshot?.fetchedAt ? `获取时间 ${formatTime(snapshot.fetchedAt)}` : '尚未获取'),
-          !account.enabled && h('span', { style: { color: C.warn } }, '已停用自动查询')),
         !folded && snapshot?.stale && h('div', { style: S.stale }, `上次成功 ${formatTime(snapshot.lastSuccessAt)}，以下为过期数据`),
         !folded && pools.map(pool => h('section', { style: S.pool, key: pool.id },
           pools.length > 1 && h('div', { style: S.poolLabel }, pool.label),
@@ -576,12 +610,12 @@ window.__ModuleLoader__.load({
       const runTest = async () => {
         setTesting(true); setTestResult(undefined)
         try {
-          const result = await onTest({
+          const result = await onTest(jsonSafe({
             // `title` is required by the request schema; the field may still be empty at this point.
             account: { id: initial?.id, provider, title: title.trim() || providerNames[provider],
               options: provider === 'volcano' ? { product, auth: volcanoAuth } : { region } },
-            ...(currentSecret ? { secret: currentSecret } : {}),
-          })
+            secret: currentSecret || undefined,
+          }))
           setTestResult(result?.ok
             ? { ok: true, plan: result.plan, pools: result.pools, raw: result }
             : { ok: false, error: result?.error, message: result?.message, raw: result })
@@ -602,9 +636,21 @@ window.__ModuleLoader__.load({
         onSubmit: event => {
           event.preventDefault()
           const volcanoSecret = volcanoKeys ? [accessKeyId.trim(), secretAccessKey.trim()].filter(Boolean).join('\n') : secret
+          // The interval input holds whatever was typed until it blurs, and a submit from the Enter
+          // key never blurs it. The wire schema wants an integer in 1..1440, so normalise here rather
+          // than trusting the blur handler: a typed "10" or an emptied field used to be refused by the
+          // gateway as "failed boundary validation".
+          const typed = Math.round(Number(refreshMinutes))
+          const minutes = Number.isFinite(typed) && typed >= 1 ? Math.min(1440, typed) : 5
           // Returning the promise keeps the handler awaitable; React ignores the value.
-          return onSave({ account: { id: initial?.id, provider, title, enabled, credentialRef: initial?.credentialSource === 'dsh' ? initial.credentialRef : undefined,
-            options: provider === 'volcano' ? { product, auth: volcanoAuth } : { region }, refreshMinutes }, secret: volcanoSecret })
+          // `jsonSafe` removes the keys whose value is undefined (`credentialRef` for plugin-owned
+          // accounts, `id` for a new one) instead of sending them as undefined properties.
+          return onSave(jsonSafe({
+            account: { id: initial?.id, provider, title, enabled,
+              credentialRef: initial?.credentialSource === 'dsh' ? initial.credentialRef : undefined,
+              options: provider === 'volcano' ? { product, auth: volcanoAuth } : { region }, refreshMinutes: minutes },
+            secret: volcanoSecret,
+          }))
         },
       },
         h('h2', { style: S.title }, initial ? '编辑订阅' : '添加订阅'),
@@ -887,7 +933,11 @@ window.__ModuleLoader__.load({
           // only the saved account would leave the rest of the panel empty until each card was
           // clicked by hand. Re-query the whole set for both save and remove.
           await refresh()
-        } catch (failure) { setError(`操作未完成：${failure?.message || failure}`) } finally { setBusy(value => ({ ...value, form: false })) }
+        } catch (failure) {
+          const message = String(failure?.message || failure)
+          const hint = staleHostHint(message)
+          setError(`操作未完成：${message}${hint ? ` ${hint}` : ''}`)
+        } finally { setBusy(value => ({ ...value, form: false })) }
       }
       const openAdd = () => { setEditing(undefined); setError(''); setFormSeq(seq => seq + 1); setView('form') }
       const openEdit = account => { setEditing(account); setError(''); setFormSeq(seq => seq + 1); setView('form') }
@@ -935,7 +985,6 @@ window.__ModuleLoader__.load({
       return h('div', { style: S.root },
         h('header', { style: S.header },
           h('div', null,
-            h('h1', { style: S.title }, PANEL_TITLE),
             h('div', { style: S.subtitle }, accounts.length === 0 ? '尚未添加账号' : `${accounts.length} 个账号 · ${providerKeys.length} 家供应商`, h('span', { style: { ...S.badge, marginLeft: 6 } }, BUILD))),
           h('div', { style: S.inline },
             accounts.length > 1 && h('select', {
@@ -1029,6 +1078,12 @@ window.__ModuleLoader__.load({
             id: packageName, kind, title: () => PANEL_TITLE,
             guide: [{ id: 'quota', order: 15, title: () => PANEL_TITLE, description: () => '查看各订阅的剩余用量', icon: QuotaIcon }],
           }), 'coding-plan-quota: tab')
+          // The tab strip shows the title captured when the tab was placed and persists it with the
+          // session, so a tab opened under an older build kept reading "额度". A title seat keyed by
+          // the type's own id is selected instead and renders the current name live.
+          scope.effect(() => scope.slots.inject('sidebar.right.pane.tab.title', () => scope.slots.register({
+            name: 'sidebar.right.pane.tab.title', key: packageName,
+          }, TabTitle)), 'coding-plan-quota: tab title')
           scope.effect(() => scope.slots.inject('sidebar.right.pane.tab', () => scope.slots.register({
             name: 'sidebar.right.pane.tab', key: packageName, inject: () => ({ api }),
           }, App)), 'coding-plan-quota: tab body')

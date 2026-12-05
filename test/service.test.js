@@ -241,3 +241,21 @@ test('Every declared Remote method is implemented on the service and listed by t
   const listed = source.match(/const methods = \[([^\]]*)\]/)[1].split(',').map(item => item.trim().replace(/['"]/g, ''))
   assert.deepEqual(listed.sort(), declared.sort(), 'the client proxy lists exactly the declared methods')
 })
+
+test('The requests the form actually sends pass the host wire schema', () => {
+  // The gateway validates `request` against these strict codecs before the service is reached. The
+  // form had sent `account.refreshMinutes` for a day while the host still cached an older manifest;
+  // the first restart activated the strict codec and every edit answered "failed boundary validation".
+  const strictCodec = method => TYPERT.invocations
+    .find(descriptor => descriptor.method === method).parameters.find(parameter => parameter.name === 'request').strictCodec.create()
+  const save = strictCodec('saveAccount')
+  const edited = { account: { id: 'b7b145f295ce43f7', provider: 'glm', title: '智谱', enabled: true, options: { region: 'cn' }, refreshMinutes: 5 }, secret: '' }
+  assert.deepEqual(save.parse(edited), edited, 'an edited GLM account with its refresh interval passes')
+  const volcano = { account: { id: 'c313b051aa9f45c6', provider: 'volcano', title: '火山', enabled: true, options: { product: 'coding-plan', auth: 'aksk' }, refreshMinutes: 10 }, secret: 'AK\nSK' }
+  assert.deepEqual(save.parse(volcano), volcano, 'a Volcengine account with product and auth mode passes')
+  const fresh = { account: { provider: 'kimi', title: 'Kimi', enabled: true, options: { region: 'cn' } } }
+  assert.deepEqual(save.parse(fresh), fresh, 'a new account without an interval or secret passes')
+  const test_ = strictCodec('testAccount')
+  const probe = { account: { id: 'b7b145f295ce43f7', provider: 'glm', title: '智谱', options: { region: 'cn' } }, secret: 'sk-x' }
+  assert.deepEqual(test_.parse(probe), probe, 'the test-fetch request passes')
+})

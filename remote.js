@@ -8,6 +8,10 @@ const account = z.strictObject({
   title: z.string().trim().min(1).max(80),
   enabled: z.boolean().optional(),
   credentialRef: z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/).optional(),
+  // The per-account refresh interval the form sends. A strict object that lacked this key rejected
+  // every edit once the host ran the strict codec: the field had been added to the form while the
+  // host still cached an older, looser manifest, so the mismatch only surfaced after a restart.
+  refreshMinutes: z.number().int().min(1).max(1440).optional(),
   // Volcengine accounts also carry the plan family and the auth mode; a strict object that only
   // allowed `region` rejected every one of them.
   options: z.strictObject({

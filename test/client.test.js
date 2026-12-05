@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import vm from 'node:vm'
 import { z } from 'zod'
+import { TYPERT } from '../typert.js'
 
 /**
  * Load the browser bundle, wire it to a fake Cordis scope, and return what its UI registrations produced.
@@ -119,13 +120,21 @@ test('Client mounts the namespace in an inject scope and registers the quota UI 
   for (const descriptor of descriptors) {
     for (const parameter of descriptor.parameters) assert.doesNotThrow(() => parameter.strictCodec.create().parse({}))
   }
-  // A docked right-sidebar tab plus a left-menu row that launches it.
+  // A docked right-sidebar tab (with a live chip title) plus a left-menu row that launches it.
   assert.equal(JSON.stringify(app.registrations.map(([name]) => name)),
-    JSON.stringify(['tab', 'sidebar.right.pane.tab', 'sidebar.panellist', 'main']))
-  const [, , entry, handoff] = app.registrations.map(([, definition]) => definition)
+    JSON.stringify(['tab', 'sidebar.right.pane.tab.title', 'sidebar.right.pane.tab', 'sidebar.panellist', 'main']))
+  const [tab, chip, , entry, handoff] = app.registrations.map(([, definition]) => definition)
+  // The strip shows the title captured when the tab was placed; the title seat is keyed by the tab
+  // type's own id, so the chip renders the current name even for a tab opened under an older build.
+  assert.equal(chip.key, tab.id, 'the chip title seat is keyed by the tab type id')
+  assert.deepEqual(renderAll(app, {}), [], 'every registered component renders')
+  const chipSpan = app.elements.find(element => element.type === 'span' && JSON.stringify(element.children) === JSON.stringify(['订阅用量']))
+  assert.ok(chipSpan, 'the chip reads the current display name')
   assert.equal(entry.id, 'subscription-quota', 'the menu row has its own panel id')
   assert.equal(entry.label(), '订阅用量', 'the menu row carries the display name')
   assert.equal(handoff.key, 'subscription-quota', 'the row resolves to a registered main panel')
+  // The chip already names the panel, so the body no longer spends a row on an h1.
+  assert.ok(!app.elements.some(element => element.type === 'h1'), 'the panel body has no h1')
 })
 
 test('Every button carries a visible caption and never paints a near-black fill', async () => {
@@ -1016,8 +1025,8 @@ test('A transport 404 names the host restart instead of suggesting a retry', asy
   assert.match(text, /测试失败/, 'the verdict is shown')
   assert.match(text, /HTTP 404/, 'the original error text is kept for the record')
   assert.match(text, /重启 DSH/, 'the hint names the actual remedy')
-  assert.match(text, /systemctl --user restart dsh-web/, 'with the exact command')
   assert.doesNotMatch(text, /点刷新重试/, 'the misleading retry advice is gone for this case')
+  assert.doesNotMatch(text, /systemctl/, 'the advice stays platform-neutral: say restart, not how')
 })
 
 /**
@@ -1196,4 +1205,171 @@ test('Walking every reachable panel state never throws', async () => {
 
   assert.deepEqual(failures, [], 'no step may throw')
   assert.ok(steps.length >= 90, `the walk is thorough, got ${steps.length} steps`)
+})
+
+test('The fetch time sits flush against the refresh button on the section row', async () => {
+  const seeded = {
+    accounts: [{ id: 'g', provider: 'glm', title: 'GLM', enabled: true, options: { region: 'cn' }, credentialRef: 'CODING_PLAN_QUOTA_G', credentialSource: 'plugin' }],
+    discovered: [], refreshMinutes: 5,
+    snapshots: [{ accountId: 'g', status: 'ok', plan: 'Pro', fetchedAt: '2026-12-04T10:08:51.000Z', pools: [] }],
+  }
+  const host = { list: async () => seeded, refresh: async () => ({ snapshots: [] }) }
+  const app = statefulBoot(seeded)
+  await app.mount()
+  app.render(host)
+  const root = app.els[app.els.length - 1]
+
+  // Map every element to its parent; text nodes are plain strings inside `children`.
+  const parentOf = new Map()
+  const visit = (node, parent) => {
+    if (Array.isArray(node)) { for (const item of node) visit(item, parent); return }
+    if (!node || typeof node !== 'object') return
+    parentOf.set(node, parent)
+    visit(node.children, node)
+  }
+  visit(root, null)
+  const holdsTime = [...parentOf.keys()].find(element => (element.children || []).some(child => typeof child === 'string' && child.startsWith('获取时间')))
+  const refresh = app.els.find(element => element.type === 'button' && element.props['aria-label'] === '刷新GLM')
+  assert.ok(holdsTime, 'the expanded card shows its fetch time')
+  assert.ok(refresh, 'the expanded card shows its refresh button')
+  const row = parentOf.get(refresh)
+  assert.equal((row.children || []).filter(child => child && typeof child === 'object').length, 2, 'the row holds the lead group and the button')
+  // The time lives inside the row's lead group, in a trail group pushed to the row's end.
+  const ancestors = []
+  for (let node = holdsTime; node; node = parentOf.get(node)) ancestors.push(node)
+  assert.ok(ancestors.includes(row), 'the time is inside the same row as the refresh button')
+  const trail = parentOf.get(holdsTime)
+  assert.equal(trail.props.style.marginLeft, 'auto', 'the trail group absorbs the free space, so the time hugs the button')
+  assert.equal(trail.props.style.justifyContent, 'flex-end', 'and keeps its content right-aligned when it wraps')
+})
+
+test('A refused save names the host restart when the gateway rejects the request shape', async () => {
+  // The gateway validates `request` against the wire schema it cached at start; a field the form
+  // added later is refused with "failed boundary validation". The form must say what to do about it.
+  const seeded = {
+    accounts: [{ id: 'g', provider: 'glm', title: 'GLM', enabled: true, options: { region: 'cn' }, credentialRef: 'CODING_PLAN_QUOTA_G', credentialSource: 'plugin', refreshMinutes: 5 }],
+    discovered: [], refreshMinutes: 5, snapshots: [],
+  }
+  const host = {
+    list: async () => seeded, refresh: async () => ({ snapshots: [] }),
+    saveAccount: async () => { throw new Error('typert gateway: codingPlanQuota/saveAccount: wire field "request" failed boundary validation') },
+    removeAccount: async () => ({}), importAccount: async () => ({}), probe: async () => ({}), testAccount: async () => ({}),
+  }
+  const app = statefulBoot(seeded, { view: 'form', editing: seeded.accounts[0] })
+  await app.mount()
+  app.render(host)
+  await app.els.find(element => element.type === 'form').props.onSubmit({ preventDefault() {} })
+  app.render(host)
+  const text = flatText(app.els[app.els.length - 1])
+  assert.match(text, /操作未完成：.*failed boundary validation/, 'the original error is kept')
+  assert.match(text, /重启 DSH/, 'and the remedy names the restart')
+  assert.doesNotMatch(text, /systemctl/, 'the advice stays platform-neutral: say restart, not how')
+})
+
+test('The refresh interval reaches the wire as an integer in range even when the field never blurs', async () => {
+  // The input keeps the typed text until blur; a submit from the Enter key never blurs it, so the
+  // gateway used to receive "10" or "" and refuse the whole save as "failed boundary validation".
+  const seeded = {
+    accounts: [{ id: 'g', provider: 'glm', title: 'GLM', enabled: true, options: { region: 'cn' }, credentialRef: 'CODING_PLAN_QUOTA_G', credentialSource: 'plugin', refreshMinutes: 5 }],
+    discovered: [], refreshMinutes: 5, snapshots: [],
+  }
+  const sent = []
+  const host = {
+    list: async () => seeded, refresh: async () => ({ snapshots: [] }),
+    // Refused so the form stays open between submits; the request is what matters here.
+    saveAccount: async request => { sent.push(request); return { ok: false, message: 'kept open for the test' } },
+    removeAccount: async () => ({}), importAccount: async () => ({}), probe: async () => ({}), testAccount: async () => ({}),
+  }
+  const app = statefulBoot(seeded, { view: 'form', editing: seeded.accounts[0] })
+  await app.mount()
+  app.render(host)
+  const submit = () => app.els.find(element => element.type === 'form').props.onSubmit({ preventDefault() {} })
+  // A change re-renders in React; the harness needs the render spelled out so onSubmit sees the state.
+  const type = value => { app.els.find(element => element.type === 'input' && element.props.type === 'number').props.onChange({ target: { value } }); app.render(host) }
+
+  await submit(); app.render(host)
+  type('10'); await submit(); app.render(host)
+  type(''); await submit(); app.render(host)
+  type('0'); await submit(); app.render(host)
+  type('2000'); await submit(); app.render(host)
+  type('2.6'); await submit()
+  assert.deepEqual(sent.map(request => request.account.refreshMinutes), [5, 10, 5, 5, 1440, 3],
+    'every submit carries an integer in 1..1440, whatever the field held')
+})
+
+test('The form never sends an undefined property, which the gateway rejects outright', async () => {
+  // `assertJsonValue` in dsh-api-gateway refuses `undefined` ("undefined is not JSON-safe") while a
+  // JSON round trip would have silently dropped the key. The form emitted `credentialRef: undefined`
+  // for plugin-owned accounts, so every such save was refused as "failed boundary validation" with
+  // no field name in the message. Reproduce the gateway's check here, not a JSON round trip.
+  const jsonProblems = (value, path, problems, ancestors = new Set()) => {
+    if (value === null || typeof value === 'string' || typeof value === 'boolean') return problems
+    if (typeof value === 'number') { if (!Number.isFinite(value)) problems.push(`${path}: non-finite`); return problems }
+    if (typeof value !== 'object') { problems.push(`${path}: ${typeof value} is not JSON-safe`); return problems }
+    if (ancestors.has(value)) { problems.push(`${path}: cyclic`); return problems }
+    ancestors.add(value)
+    if (Object.getOwnPropertySymbols(value).length) problems.push(`${path}: symbol property`)
+    if (!Array.isArray(value)) {
+      // Realm-agnostic plain-object check: an object created in another realm has that realm's
+      // Object.prototype, so comparing against this realm's would flag every vm-sandbox object.
+      const proto = Object.getPrototypeOf(value)
+      if (proto !== null && Object.getPrototypeOf(proto) !== null) problems.push(`${path}: non-plain object`)
+    }
+    for (const key of Reflect.ownKeys(value)) {
+      const descriptor = Object.getOwnPropertyDescriptor(value, key)
+      if (!descriptor || !descriptor.enumerable || !('value' in descriptor)) { problems.push(`${path}.${String(key)}: non-data property`); continue }
+      jsonProblems(descriptor.value, `${path}.${String(key)}`, problems, ancestors)
+    }
+    ancestors.delete(value)
+    return problems
+    }
+  const strictCodec = method => TYPERT.invocations
+    .find(descriptor => descriptor.method === method).parameters.find(parameter => parameter.name === 'request').strictCodec.create()
+
+  const seeded = {
+    accounts: [
+      // A plugin-owned credential: the form's `credentialRef` expression yields undefined for it.
+      { id: 'g', provider: 'glm', title: 'GLM', enabled: true, options: { region: 'cn' }, credentialRef: 'CODING_PLAN_QUOTA_G', credentialSource: 'plugin', refreshMinutes: 5 },
+      // A DSH-owned credential reference: this one must survive.
+      { id: 'd', provider: 'kimi', title: 'Kimi', enabled: true, options: { region: 'cn' }, credentialRef: 'KIMI_API_KEY', credentialSource: 'dsh', refreshMinutes: 5 },
+    ],
+    discovered: [], refreshMinutes: 5, snapshots: [],
+  }
+  const sent = []
+  const host = {
+    list: async () => seeded, refresh: async () => ({ snapshots: [] }),
+    saveAccount: async request => { sent.push(request); return { ok: false, message: 'kept open' } },
+    removeAccount: async () => ({}), importAccount: async () => ({}), probe: async () => ({}),
+    testAccount: async request => { sent.push(request); return { ok: false, message: 'kept open' } },
+  }
+  for (const editing of [seeded.accounts[0], seeded.accounts[1], undefined]) {
+    const app = statefulBoot(seeded, { view: 'form', editing })
+    await app.mount()
+    app.render(host)
+    // A new account has an empty title, which the schema rejects on purpose; give it a name so the
+    // payload under test is one the host would otherwise accept.
+    if (!editing) {
+      // The title field is a plain input (no `type` attribute) that starts empty.
+      const titleInput = app.els.find(element => element.type === 'input' && element.props.type === undefined && element.props.value === '')
+      titleInput.props.onChange({ target: { value: '新账号' } })
+      app.render(host)
+    }
+    const submit = () => app.els.find(element => element.type === 'form').props.onSubmit({ preventDefault() {} })
+    await submit()
+    app.render(host)
+    // The test fetch posts the same shape from the form.
+    const testButton = app.els.find(element => element.type === 'button' && element.props['aria-label'] === '测试获取额度')
+    if (testButton) { await testButton.props.onClick(); app.render(host) }
+  }
+
+  assert.ok(sent.length >= 3, `the form sent its requests, got ${sent.length}`)
+  for (const request of sent) {
+    assert.deepEqual(jsonProblems(request, 'request', []), [], 'the request is JSON-safe, undefined included')
+    for (const method of ['saveAccount', 'testAccount']) {
+      assert.doesNotThrow(() => strictCodec(method).parse(request), `the ${method} wire schema accepts the request`)
+    }
+  }
+  // A DSH reference must not be scrubbed away with the undefined ones.
+  const dshSave = sent.find(request => request.account?.id === 'd')
+  assert.equal(dshSave.account.credentialRef, 'KIMI_API_KEY', 'a DSH credential reference still reaches the host')
 })
