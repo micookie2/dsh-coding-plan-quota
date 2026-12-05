@@ -4,6 +4,8 @@
 
 A docked right-sidebar panel for DeepSeek Harness that shows the remaining quota of several Coding Plan subscriptions (Zhipu GLM, MiniMax, Kimi Code, Volcengine Ark) with per-account management and reuse of DSH model credentials.
 
+![订阅用量面板：四家供应商的账号卡片](docs/quota-panel.png)
+
 ## 支持的供应商
 
 | 供应商 | 鉴权 | 取数接口 | 展示 |
@@ -13,24 +15,37 @@ A docked right-sidebar panel for DeepSeek Harness that shows the remaining quota
 | Kimi Code | 本机登录态（`~/.kimi-code`、`~/.kimi` 或 `KIMI_CODE_HOME`）或单独配置访问令牌 | `/coding/v1/usages` | 多窗口 |
 | 火山方舟 Coding Plan / Agent Plan（含团队版） | Access Key（控制面 OpenAPI，HMAC-SHA256 V4 签名）或官方 `arkcli` 登录态 | `open.volcengineapi.com` / `arkcli usage plan` | 后端提供的百分比与刷新时间 |
 
-## 使用
+## 一张卡长什么样
 
-1. 左侧菜单点击 **订阅用量**，内容在右侧停靠面板打开，中间区域仍是当前会话。
-2. 点击 **添加订阅**（`+`），选择供应商并填入凭据；**测试获取** 会用表单里的当前值做一次只读查询，先预览保存后的卡片与 Remote 原文，再决定是否保存。
-3. **从 DSH 账号导入** 可复用已配置模型账号的 `apiKeyEnv` 引用，不复制密钥。
-4. 卡片右上角的铅笔进入编辑；编辑时留空密钥表示不修改。**高级 → 调试** 显示该账号的配置引用与最近快照（不含密钥原文）。
-5. 工具栏支持按「默认顺序 / 剩余最少 / 剩余最多 / 名称」排序，单卡折叠或全部折叠。
-6. 默认每 5 分钟刷新，可按账号修改（1–1440 分钟）。禁用插件后不再查询或显示面板。
+![单张账号卡片：剩余比例、进度条、已用与接口余量、重置时间](docs/card-preview.png)
+
+折叠后每个账号收成一行，仍然给出最紧的那个窗口；工具栏可按「剩余最少 / 剩余最多 / 名称」重排。
 
 ## 安装
 
 需要 DSH `0.2.3-alpha.3` 或更新的 0.2.x。
 
 ```sh
+dsh plugin --profile web add dsh-coding-plan-quota
+```
+
+或从本仓库源码安装：
+
+```sh
 dsh plugin --profile web add git+https://github.com/micookie2/dsh-coding-plan-quota.git
 ```
 
 然后在 DSH 的 **插件** 页启用「订阅用量」。账号配置保存在 profile 的 `cordis.patch.yml`，密钥保存在 DSH 凭据服务里；卸载插件不会删除凭据。
+
+> 更新插件后，若新增或改动了 Remote 方法，**需要重启 DSH**（宿主按包名缓存方法表，禁用再启用不足以刷新）。仅前端改动时刷新页面即可。
+
+## 使用
+
+1. 左侧菜单点击 **订阅用量**，内容在右侧停靠面板打开，中间区域仍是当前会话。
+2. 点击 **添加订阅**（`+`），选择供应商并填入凭据；**测试获取** 会用表单里的当前值做一次只读查询，先预览保存后的卡片与 Remote 原文，再决定是否保存。
+3. **从 DSH 账号导入** 可复用已配置模型账号的 `apiKeyEnv` 引用，不复制密钥。
+4. 卡片右上角的铅笔进入编辑；编辑时留空密钥表示不修改。**高级 → 调试** 显示该账号的配置引用与最近快照（不含密钥原文）。
+5. 工具栏支持排序与折叠；默认每 5 分钟刷新，可按账号修改（1–1440 分钟）。
 
 ## 隐私与边界
 
@@ -45,8 +60,8 @@ npm install
 npm test        # node --test，覆盖 Provider 解析、Volcengine 签名、Host 服务、Client 渲染与交互
 ```
 
-源码为无构建步骤的 ESM：`index.js`（Host 服务）、`remote.js`/`typert.js`（Remote 方法表）、`client.js`（面板）、`providers/`（各供应商适配器）。新增供应商只需在 `providers/` 实现取数与标准化，并在 `providers/index.js` 注册，面板不改。
+源码为无构建步骤的 ESM：`index.js`（Host 服务）、`remote.js` / `typert.js`（Remote 方法表）、`client.js`（面板）、`providers/`（各供应商适配器）。新增供应商只需在 `providers/` 实现取数与标准化，并在 `providers/index.js` 注册，面板不改。
 
 ## License
 
-待定（unlicensed，未经许可请勿再分发）。
+[Apache-2.0](LICENSE)。Copyright 2026 micookie2.

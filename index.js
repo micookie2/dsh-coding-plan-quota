@@ -12,7 +12,7 @@ export const Config = s.object({
   refreshMinutes: s.number().min(1).max(1440).default(5),
 })
 
-const PACKAGE = '@local/coding-plan-quota'
+const PACKAGE = 'dsh-coding-plan-quota'
 const secretRef = id => `CODING_PLAN_QUOTA_${id.replace(/[^A-Z0-9]/gi, '_').toUpperCase()}`
 const idOf = () => randomUUID().replaceAll('-', '').slice(0, 16)
 const validRef = value => typeof value === 'string' && /^[A-Za-z_][A-Za-z0-9_]*$/.test(value)

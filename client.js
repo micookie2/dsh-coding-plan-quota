@@ -1,5 +1,5 @@
 window.__ModuleLoader__.load({
-  id: '@local/coding-plan-quota',
+  id: 'dsh-coding-plan-quota',
   factory(require) {
     const React = require('react')
     const z = require('zod')
@@ -11,7 +11,7 @@ window.__ModuleLoader__.load({
     // The right-dock tab type; `sidebarRight.openTab` addresses the tab by this kind.
     const kind = 'coding-plan-quota'
     const PANEL_TITLE = '订阅用量'
-    const packageName = '@local/coding-plan-quota'
+    const packageName = 'dsh-coding-plan-quota'
     const methods = ['list', 'refresh', 'saveAccount', 'removeAccount', 'importAccount', 'probe', 'testAccount']
     const noArg = name => name === 'list' || name === 'probe'
     const providerNames = { glm: '智谱 GLM', minimax: 'MiniMax', kimi: 'Kimi Code', volcano: '火山方舟' }
@@ -44,16 +44,19 @@ window.__ModuleLoader__.load({
     const mix = percent => `color-mix(in srgb, ${INK} ${percent}%, var(--dsw-alias-bg-base, #ffffff))`
     const C = {
       text: INK,
+      // Every surface, border and label comes from the host's own alias tokens, so the panel follows
+      // the active theme instead of approximating it with hand-mixed alphas.
       sub: 'var(--dsw-alias-label-secondary, #5b6470)',
-      // --bg-canvas / --bg-card
+      tertiary: 'var(--dsw-alias-label-tertiary, #8a929c)',
       canvas: mix(4),
-      card: 'var(--dsw-alias-bg-base, #ffffff)',
+      card: 'var(--dsw-alias-bg-layer-1, #ffffff)',
       // --bg-subtle: segmented track and metric chips
-      subtle: mix(7),
-      // --border-soft for separators, plus the card outline
-      borderSoft: mix(8),
-      border: mix(13),
-      border2: mix(22),
+      subtle: 'var(--dsw-alias-interactive-bg-hover, rgba(24,24,27,0.06))',
+      // soft separators, the card outline, and the strongest one for focus
+      borderSoft: 'var(--dsw-alias-border-l1, rgba(24,24,27,0.07))',
+      border: 'var(--dsw-alias-border-l3, rgba(24,24,27,0.16))',
+      border2: 'var(--dsw-alias-border-l4, rgba(24,24,27,0.22))',
+      shadowSoft: 'var(--dsw-elevation-soft, 0 1px 3px rgba(16,24,40,0.12))',
       // --ink-solid: solid dark control on light, solid light control on dark, text always inverted
       ink: INK,
       onInk: ON_INK,
@@ -76,68 +79,108 @@ window.__ModuleLoader__.load({
 
     const S = {
       root: { color: C.text, fontSize: 12, lineHeight: 1.45, padding: '10px 10px 16px', display: 'flex', flexDirection: 'column', gap: 8, flex: '1 1 auto', minHeight: 0, height: '100%', overflowY: 'auto', overflowX: 'hidden', boxSizing: 'border-box', background: C.canvas },
-      header: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
-      subtitle: { fontSize: 10, color: C.sub, marginTop: 1 },
-      title: { fontSize: 14, fontWeight: 650, margin: 0, color: C.text, letterSpacing: '-0.01em' },
-      card: { background: C.card, border: `1px solid ${C.border}`, borderRadius: C.radiusMd, padding: '9px 10px 8px', display: 'flex', flexDirection: 'column', gap: 7, boxShadow: '0 1px 2px rgba(16,24,40,0.05)' },
+      header: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, flexWrap: 'nowrap', minWidth: 0 },
+      subtitle: { fontSize: 12, color: C.sub, marginTop: 1 },
+      title: { fontSize: 13, fontWeight: 600, margin: 0, color: C.text, letterSpacing: '-0.01em' },
+      card: { background: C.card, border: `1px solid ${C.border}`, borderRadius: C.radiusMd, padding: '9px 10px 8px', display: 'flex', flexDirection: 'column', gap: 7, boxShadow: C.shadowSoft },
+      // The card header's status dot. It had been referenced as `S.dot` while only ever defined in
+      // the colour table, so the span it styles got a colour and no size: nothing rendered, and the
+      // only visible dot was the redundant one on the filter tabs.
+      dot: { width: 7, height: 7, borderRadius: 999, flex: '0 0 auto', display: 'inline-block' },
       cardTitle: { display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 8 },
-      name: { fontWeight: 600, fontSize: 12.5, color: C.text, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
-      plan: { color: C.sub, fontSize: 10, marginTop: 1 },
+      name: { fontWeight: 600, fontSize: 13, color: C.text, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
+      plan: { color: C.sub, fontSize: 12, marginTop: 1 },
       pool: { display: 'flex', flexDirection: 'column', gap: 3 },
-      poolLabel: { fontSize: 10.5, color: C.sub },
+      poolLabel: { fontSize: 12, color: C.sub },
       rowTop: { display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: 8 },
       percent: { fontVariantNumeric: 'tabular-nums', fontWeight: 600 },
-      meta: { color: C.sub, fontSize: 10, display: 'flex', justifyContent: 'space-between', gap: 8, fontVariantNumeric: 'tabular-nums' },
-      error: { color: C.danger, fontSize: 11, overflowWrap: 'anywhere' },
-      ok: { color: C.ok, fontSize: 11 },
-      stale: { color: C.warn, fontSize: 11 },
+      meta: { color: C.sub, fontSize: 11, display: 'flex', justifyContent: 'space-between', gap: 8, fontVariantNumeric: 'tabular-nums' },
+      error: { color: C.danger, fontSize: 12, overflowWrap: 'anywhere' },
+      ok: { color: C.ok, fontSize: 12 },
+      stale: { color: C.warn, fontSize: 12 },
       empty: { padding: '22px 14px', textAlign: 'center', border: `1px dashed ${C.border}`, borderRadius: C.radiusMd, color: C.sub, display: 'flex', flexDirection: 'column', gap: 8, alignItems: 'center', background: C.card },
       form: { display: 'flex', flexDirection: 'column', gap: 10 },
       field: { display: 'flex', flexDirection: 'column', gap: 5, color: C.sub },
-      help: { fontSize: 11, color: C.sub, margin: 0 },
-      input: { boxSizing: 'border-box', width: '100%', minHeight: 32, padding: '6px 9px', borderRadius: 8, border: `1px solid ${C.border}`, background: C.card, color: C.text, font: 'inherit', fontSize: 12 },
+      help: { fontSize: 12, color: C.sub, margin: 0 },
+      // Matches the host's Input: 32px tall, radius-md, border-l4 on bg-layer-1, 14px text, and the
+      // business-primary border on focus. A field that dropped to 12px text on an 8px radius read as
+      // a different control family from every other input in DSH.
+      input: { boxSizing: 'border-box', width: '100%', minHeight: 32, padding: '0 8px', borderRadius: 8, border: `1px solid ${C.border2}`, background: C.card, color: C.text, font: 'inherit', fontSize: 12, lineHeight: '20px', outline: 'none', transition: 'border-color 120ms ease' },
+      // A disabled control kept the browser's own disabled chrome, which washes the outline out and
+      // made the locked provider field look unlike the fields beside it. Hold the same border and
+      // express "locked" through the fill only.
+      // A native select repaints itself while focused or open, and with `appearance: none` it drops
+      // the stroke it used to draw — that is why the outline "vanished" on click. The frame now lives
+      // on a wrapper, the same shape the official input uses: the control inside is transparent and
+      // borderless, so its own chrome can never take the outline away.
+      // The shell is the visible control, exactly like the host Input wrapper; it owns the radius.
+      // The trigger is a real button, so the frame cannot be taken away by a native control repainting
+      // itself — which is exactly what made the old <select> lose its outline on click.
+      dropdownWrap: { position: 'relative', flex: '1 1 auto', minWidth: 0 },
+      dropdownTrigger: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, boxSizing: 'border-box', width: '100%', minHeight: 32, padding: '0 6px 0 8px', border: `1px solid ${C.border2}`, borderRadius: 8, background: C.card, color: C.text, font: 'inherit', fontSize: 12, lineHeight: '20px', textAlign: 'left', cursor: 'pointer', outline: 'none', transition: 'border-color 120ms ease' },
+      dropdownTriggerLocked: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, boxSizing: 'border-box', width: '100%', minHeight: 32, padding: '0 6px 0 8px', border: `1px solid ${C.border2}`, borderRadius: 8, background: C.subtle, color: C.sub, font: 'inherit', fontSize: 12, lineHeight: '20px', textAlign: 'left', cursor: 'not-allowed', outline: 'none' },
+      dropdownText: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0 },
+      // Menu.module.css `.list.compactList`: 4px pad, radius-md card, the prominent elevation, rows of
+      // 24px with 2px 6px padding on radius-sm and 11px/17px text.
+      dropdownList: { position: 'absolute', top: 'calc(100% + 4px)', left: 0, zIndex: 100, boxSizing: 'border-box', minWidth: '100%', maxWidth: 240, maxHeight: 220, overflowY: 'auto', padding: 4, display: 'flex', flexDirection: 'column', gap: 0, border: 'none', borderRadius: 12, background: C.card, boxShadow: 'var(--dsw-elevation-prominent, 0 8px 24px rgba(16,24,40,0.18))' },
+      dropdownItem: { display: 'flex', alignItems: 'center', gap: 5, width: '100%', minHeight: 24, padding: '2px 6px', border: 'none', borderRadius: 8, background: 'transparent', color: C.text, font: 'inherit', fontSize: 11, lineHeight: '17px', textAlign: 'left', cursor: 'pointer', whiteSpace: 'nowrap', outline: 'none' },
+      // The caret is ours now that the native one is suppressed.
+      caret: { display: 'inline-flex', alignItems: 'center', justifyContent: 'center', width: 16, height: 16, flex: '0 0 auto', color: C.sub, pointerEvents: 'none' },
       importRow: { display: 'flex', alignItems: 'center', gap: 8, borderTop: `1px solid ${C.borderSoft}`, padding: '9px 0' },
       importText: { flex: 1, minWidth: 0 },
       inline: { display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' },
+      // The header toolbar stays on one line: `nowrap` plus a shrinkable sort control. Wrapping here
+      // pushed the whole toolbar to a second row as soon as the dock narrowed.
+      headerTools: { display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'nowrap', justifyContent: 'flex-end', marginLeft: 'auto', minWidth: 0 },
+      // The filter strip shares the header row with the toolbar. It takes the free space and shrinks;
+      // when its segments no longer fit it scrolls sideways between the two arrow buttons instead of
+      // wrapping onto a row of its own.
+      filterRow: { display: 'flex', alignItems: 'center', gap: 3, flex: '1 1 auto', minWidth: 0 },
+      // `overflow: hidden` still scrolls programmatically, so the arrows work without a scrollbar
+      // taking a row of height — and the panel cannot draw a stylesheet to hide one anyway.
+      tabsScroller: { display: 'flex', flex: '1 1 auto', minWidth: 0, overflowX: 'hidden', overflowY: 'hidden' },
       secretRow: { display: 'flex', gap: 6, alignItems: 'center' },
       secretInput: { flex: '1 1 auto', minWidth: 0, width: 'auto' },
       loadingBox: { display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 8, padding: '28px 12px', color: C.sub },
       // Segmented control: a subtle track holding square-dot segments.
-      pills: { display: 'flex', gap: 3, flexWrap: 'wrap', alignItems: 'center', padding: 3, background: C.subtle, border: `1px solid ${C.borderSoft}`, borderRadius: 999, alignSelf: 'flex-start' },
-      pill: { display: 'inline-flex', alignItems: 'center', gap: 6, height: 22, padding: '0 9px', borderRadius: 999, border: '1px solid transparent', background: 'transparent', color: C.sub, font: 'inherit', fontSize: 11, cursor: 'pointer', whiteSpace: 'nowrap' },
-      pillOn: { background: C.ink, color: C.onInk, fontWeight: 600, fontVariantNumeric: 'tabular-nums' },
+      // A segmented track, the shape DSH uses for its own 对话/工作 switch: the selected segment is the
+      // one raised part — a light pill carrying the soft elevation shadow — and every unselected
+      // segment sits flat on the track. A solid-ink selection instead read as one dark blob with the
+      // track, which is what made the tabs look merged together.
+      pills: { display: 'inline-flex', gap: 2, flexWrap: 'nowrap', alignItems: 'center', padding: 3, background: C.subtle, borderRadius: 999, alignSelf: 'center', flex: '0 0 auto' },
+      pill: { display: 'inline-flex', alignItems: 'center', gap: 6, height: 24, padding: '0 10px', borderRadius: 999, border: 'none', background: 'transparent', color: C.sub, font: 'inherit', fontSize: 12, cursor: 'pointer', whiteSpace: 'nowrap', boxShadow: 'none', transition: 'background-color 120ms ease, color 120ms ease, box-shadow 120ms ease', flex: '0 0 auto' },
+      pillOn: { background: C.card, color: C.text, fontWeight: 600, fontVariantNumeric: 'tabular-nums', boxShadow: C.shadowSoft },
       pillDot: { width: 6, height: 6, borderRadius: 2, flex: '0 0 auto', display: 'inline-block' },
-      sqDot: { width: 6, height: 6, borderRadius: 2, flex: '0 0 auto', display: 'inline-block' },
       cardHead: { display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 8 },
       headL: { minWidth: 0, display: 'flex', flexDirection: 'column', gap: 1 },
       nameRow: { display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 },
       // Telemetry chip, mirroring the reference page's "actual 100.5k / output 964" pills.
-      chip: { display: 'inline-flex', alignItems: 'center', gap: 4, padding: '1px 6px', borderRadius: 5, background: C.subtle, border: `1px solid ${C.borderSoft}`, color: C.sub, fontSize: 10, fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' },
-      badge: { display: 'inline-flex', alignItems: 'center', padding: '0 6px', borderRadius: 5, border: `1px solid ${C.border}`, color: C.sub, fontSize: 9.5, fontWeight: 400, whiteSpace: 'nowrap' },
+      chip: { display: 'inline-flex', alignItems: 'center', gap: 4, padding: '1px 6px', borderRadius: 6, background: C.subtle, border: `1px solid ${C.borderSoft}`, color: C.sub, fontSize: 11, fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' },
+      badge: { display: 'inline-flex', alignItems: 'center', padding: '0 6px', borderRadius: 6, border: `1px solid ${C.border}`, color: C.sub, fontSize: 11, fontWeight: 500, whiteSpace: 'nowrap' },
       secHead: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, borderTop: `1px solid ${C.borderSoft}`, paddingTop: 6 },
-      secTitle: { fontWeight: 600, fontSize: 11.5, color: C.text },
+      secTitle: { fontWeight: 600, fontSize: 12, color: C.text },
       secLead: { display: 'flex', alignItems: 'baseline', gap: 8, flex: '1 1 auto', minWidth: 0 },
       secTrail: { display: 'flex', alignItems: 'baseline', justifyContent: 'flex-end', gap: 8, marginLeft: 'auto', minWidth: 0, flexWrap: 'wrap' },
       win: { display: 'flex', flexDirection: 'column', gap: 4, padding: '4px 0' },
       bar: { position: 'relative', height: 7, background: HATCH, borderRadius: 99, overflow: 'hidden' },
-      metaInline: { fontSize: 10, color: C.sub, textAlign: 'right', fontVariantNumeric: 'tabular-nums' },
+      metaInline: { fontSize: 11, color: C.sub, textAlign: 'right', fontVariantNumeric: 'tabular-nums' },
       foot: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, borderTop: `1px solid ${C.borderSoft}`, paddingTop: 6 },
       advanced: { display: 'flex', flexDirection: 'column', gap: 6 },
       previewBox: { display: 'flex', flexDirection: 'column', gap: 6, padding: '8px 9px', background: C.subtle, border: `1px solid ${C.borderSoft}`, borderRadius: 8 },
       previewWin: { display: 'flex', flexDirection: 'column', gap: 3, paddingTop: 5, borderTop: `1px dashed ${C.borderSoft}` },
       rawBox: { display: 'flex', flexDirection: 'column', gap: 4, marginTop: 2 },
       debugBox: { display: 'flex', flexDirection: 'column', gap: 5, padding: '7px 8px', background: C.subtle, border: `1px solid ${C.borderSoft}`, borderRadius: 8 },
-      rawPre: { margin: 0, padding: '7px 8px', maxHeight: 220, overflow: 'auto', background: C.canvas, border: `1px solid ${C.borderSoft}`, borderRadius: 6, fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace', fontSize: 10, lineHeight: 1.5, whiteSpace: 'pre-wrap', wordBreak: 'break-all', color: C.text },
+      rawPre: { margin: 0, padding: '7px 8px', maxHeight: 220, overflow: 'auto', background: C.canvas, border: `1px solid ${C.borderSoft}`, borderRadius: 6, fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace', fontSize: 11, lineHeight: 1.5, whiteSpace: 'pre-wrap', wordBreak: 'break-all', color: C.text },
       detail: { display: 'flex', flexDirection: 'column', gap: 2, padding: '6px 8px', marginTop: 2, background: C.subtle, border: `1px solid ${C.borderSoft}`, borderRadius: 8 },
       btnBusy: { display: 'inline-flex', alignItems: 'center', gap: 5, lineHeight: 1 },
       sortSelect: {
-        font: 'inherit', fontSize: 11.5, height: 26, padding: '0 6px', borderRadius: 7,
+        font: 'inherit', fontSize: 12, height: 28, padding: '0 8px', borderRadius: 8,
         border: `1px solid ${C.border}`, background: C.card, color: C.text, cursor: 'pointer',
       },
       foldSummary: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', padding: '1px 0 2px' },
       foldValue: { fontWeight: 600, fontVariantNumeric: 'tabular-nums' },
       link: { color: C.text, textDecoration: 'underline', textUnderlineOffset: 2, cursor: 'pointer' },
-      detailRow: { display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: 8, fontSize: 10 },
+      detailRow: { display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: 8, fontSize: 11 },
       detailKey: { color: C.sub, whiteSpace: 'nowrap' },
       detailVal: { color: C.text, fontVariantNumeric: 'tabular-nums', textAlign: 'right', overflowWrap: 'anywhere' },
       debug: { display: 'flex', flexDirection: 'column', gap: 6, borderTop: `1px solid ${C.borderSoft}`, paddingTop: 8 },
@@ -156,6 +199,7 @@ window.__ModuleLoader__.load({
       // Chevrons: one card's fold state.
       down: 'M6 9l6 6 6-6',
       right: 'M9 6l6 6-6 6',
+      left: 'M15 6l-6 6 6 6',
       // Fold all: arrows closing in / opening out.
       fold: 'M8 9l4-4 4 4M8 15l4 4 4-4',
       unfold: 'M8 5l4 4 4-4M8 19l4-4 4 4',
@@ -251,22 +295,30 @@ window.__ModuleLoader__.load({
       // `iconOnly` keeps the accessible name on aria-label while the visible caption is the glyph.
       // Primary is the solid --ink-solid control from the reference page: dark on light, light on
       // dark, with the inverted text color, so contrast is guaranteed in both themes.
+      // Sizes and radius follow the host's own button: 36px tall (compact 28px) on radius-sm, with
+      // 14/12px text. Hover is the host's interactive fill, not an outline — the previous version
+      // tinted the border, which read as "selected".
       const base = {
         display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 6,
-        minHeight: compact ? 21 : 26, padding: compact ? '1px 7px' : '4px 11px', borderRadius: 7,
-        ...(props.iconOnly ? { padding: '3px 5px', gap: 0 } : {}),
-        border: `1px solid ${primary ? C.ink : C.border}`,
-        background: primary ? C.ink : C.card,
-        color: primary ? C.onInk : C.text,
-        fontWeight: primary ? 600 : 400,
-        font: 'inherit', fontSize: primary ? 12 : 11.5, cursor: disabled ? 'default' : 'pointer',
+        height: compact ? 26 : 30, padding: compact ? '0 9px' : '0 12px',
+        borderRadius: 8,
+        ...(props.iconOnly ? { padding: compact ? '0 6px' : '0 10px', gap: 0 } : {}),
+        border: primary ? '1px solid transparent' : `1px solid ${C.border}`,
+        background: primary ? 'var(--dsw-alias-button-primary-fill, ' + C.ink + ')' : C.card,
+        color: primary ? 'var(--dsw-alias-label-primary-foreground, ' + C.onInk + ')' : C.text,
+        fontWeight: 500, font: 'inherit', fontSize: compact ? 11 : 12,
+        cursor: disabled ? 'default' : 'pointer',
         opacity: disabled ? 0.45 : 1, whiteSpace: 'nowrap',
+        transition: 'background-color 120ms ease, border-color 120ms ease',
       }
+      const hoverFill = primary
+        ? 'var(--dsw-alias-button-primary-hover, ' + C.ink + ')'
+        : 'var(--dsw-alias-interactive-bg-hover, rgba(24,24,27,0.06))'
       return h('button', {
         type, title: label, 'aria-label': label, disabled, onClick,
         style: base,
-        onMouseEnter: event => { if (!disabled) event.currentTarget.style.borderColor = primary ? C.ink : C.text },
-        onMouseLeave: event => { if (!disabled) event.currentTarget.style.borderColor = primary ? C.ink : C.border },
+        onMouseEnter: event => { if (!disabled) event.currentTarget.style.background = hoverFill },
+        onMouseLeave: event => { if (!disabled) event.currentTarget.style.background = base.background },
       }, children ?? child ?? null)
     }
     function createTypertRemoteInfo(spec) {
@@ -458,12 +510,83 @@ window.__ModuleLoader__.load({
           })])
           : glyph)))
     }
-    function Pill({ label, active, tone, onClick }) {
+    /**
+     * A select replacement: a button that opens the plugin's own option list.
+     *
+     * DSH ships no Select primitive — its own dropdowns are Menu popups — and a native <select> draws
+     * its option list with the operating system's theme, which is why the form's fields still read as
+     * "native" next to the rest of the panel. It also repaints itself while focused, which is what
+     * made the outline vanish on click. A button plus our own list fixes both, and the list takes the
+     * host's compactList metrics so it still looks like DSH.
+     */
+    function Dropdown({ label, value, options, onChange, disabled = false, title, placeholder, compact = false, align = 'left' }) {
+      const [open, setOpen] = useState(false)
+      const wrapRef = useRef(null)
+      useEffect(() => {
+        if (!open) return
+        const onDown = event => {
+          const wrap = wrapRef.current
+          if (wrap && typeof wrap.contains === 'function' && wrap.contains(event.target)) return
+          setOpen(false)
+        }
+        const onKey = event => { if (event.key === 'Escape') setOpen(false) }
+        const doc = typeof document === 'undefined' ? undefined : document
+        if (!doc || typeof doc.addEventListener !== 'function') return
+        doc.addEventListener('mousedown', onDown)
+        doc.addEventListener('keydown', onKey)
+        return () => { doc.removeEventListener('mousedown', onDown); doc.removeEventListener('keydown', onKey) }
+      }, [open])
+      const current = options.find(option => option.value === value)
+      const text = current ? current.label : (placeholder ?? '请选择')
+      const trigger = disabled ? S.dropdownTriggerLocked : S.dropdownTrigger
+      const wrap = compact ? { ...S.dropdownWrap, flex: '0 0 auto', maxWidth: 120 } : S.dropdownWrap
+      const list = align === 'right' ? { ...S.dropdownList, left: 'auto', right: 0 } : S.dropdownList
+      const choose = option => { onChange({ target: { value: option.value } }); setOpen(false) }
+      return h('div', { ref: wrapRef, style: wrap, title: title ?? label },
+        h('button', {
+          type: 'button',
+          style: compact ? { ...trigger, width: 'auto', minHeight: 26, padding: '0 4px 0 8px', fontSize: 11, lineHeight: '18px' } : trigger,
+          'aria-haspopup': 'listbox', 'aria-expanded': open, 'aria-label': label, title: title ?? label, disabled,
+          onClick: () => { if (!disabled) setOpen(!open) },
+          // The host's Input tints its border to the business colour on focus; do the same by hand.
+          onFocus: event => { if (!disabled) event.currentTarget.style.borderColor = 'var(--dsw-alias-state-business-primary, #2f6feb)' },
+          onBlur: event => { event.currentTarget.style.borderColor = C.border2 },
+        },
+          h('span', { style: compact ? { ...S.dropdownText, maxWidth: 92 } : S.dropdownText }, text),
+          h('span', { style: S.caret, 'aria-hidden': 'true' }, h(Icon, { name: 'down', size: 12 }))),
+        open && h('div', { role: 'listbox', 'aria-label': label, style: list },
+          options.map(option => h('button', {
+            key: option.value, type: 'button', role: 'option', 'aria-selected': option.value === value,
+            style: S.dropdownItem, onClick: () => choose(option),
+            // Pointer and keyboard both take the host's interactive fill; the browser ring would double it.
+            onMouseEnter: event => { event.currentTarget.style.background = C.subtle },
+            onMouseLeave: event => { event.currentTarget.style.background = 'transparent' },
+            onFocus: event => { event.currentTarget.style.background = C.subtle },
+            onBlur: event => { event.currentTarget.style.background = 'transparent' },
+          }, option.label))))
+    }
+    function Pill({ label, active, onClick }) {
+      // An inactive pill sat on a transparent track, so nothing moved under the pointer. It now
+      // takes the subtle fill and a soft shadow on hover, matching the rest of the panel.
+      const base = active ? { ...S.pill, ...S.pillOn } : S.pill
       return h('button', {
         type: 'button', onClick, title: label, 'aria-label': label, 'aria-pressed': active,
-        style: active ? { ...S.pill, ...S.pillOn } : S.pill,
+        style: base,
+        onMouseEnter: event => {
+          if (active) return
+          // A faint lift, so unselected segments stay flat compared with the raised selection.
+          event.currentTarget.style.background = C.borderSoft
+          event.currentTarget.style.color = C.text
+        },
+        onMouseLeave: event => {
+          if (active) return
+          event.currentTarget.style.background = 'transparent'
+          event.currentTarget.style.color = C.sub
+        },
       },
-        tone ? h('span', { style: { ...S.sqDot, background: active ? C.onInk : tone } }) : null,
+        // No status dot here. Each card's header already carries the same tone, so the dot only said
+        // it twice: it read green whenever any account of the provider had been fetched, and on the
+        // selected segment it was painted with the inverted text colour — invisible on the light pill.
         h('span', null, label))
     }
     function AccountCard({ account, snapshot, busy, onRefresh, onEdit, folded, onFold }) {
@@ -655,8 +778,13 @@ window.__ModuleLoader__.load({
       },
         h('h2', { style: S.title }, initial ? '编辑订阅' : '添加订阅'),
         h('label', { style: S.field }, '供应商',
-          h('select', { style: S.input, value: provider, disabled: !!initial, onChange: event => { setProvider(event.target.value); setProbe(undefined) } },
-            Object.entries(providerNames).map(([value, label]) => h('option', { key: value, value }, label)))),
+          h(Dropdown, {
+            key: 'provider',
+            label: '供应商', value: provider, disabled: !!initial,
+            title: initial ? '已保存的订阅不能更换供应商；如需更换请新建一个' : '供应商',
+            onChange: event => { setProvider(event.target.value); setProbe(undefined) },
+            options: Object.entries(providerNames).map(([value, label]) => ({ value, label })),
+          })),
         h('p', { style: S.help }, providerHints[provider]),
         h('label', { style: S.field }, '名称',
           h('input', {
@@ -668,19 +796,18 @@ window.__ModuleLoader__.load({
           }),
           h('p', { style: S.help }, initial ? '改名只影响面板显示。' : '新建时这里是空的，需要自己填；只影响面板显示，不改动 DSH 模型配置。')),
         provider !== 'volcano' && h('label', { style: S.field }, '区域',
-          h('select', { style: S.input, value: region, onChange: event => setRegion(event.target.value) },
-            h('option', { value: 'cn' }, '国内'), h('option', { value: 'global' }, '国际'))),
+          h(Dropdown, { key: 'region', label: '区域', value: region, onChange: event => setRegion(event.target.value),
+            options: [{ value: 'cn', label: '国内' }, { value: 'global', label: '国际' }] })),
         provider === 'volcano' && h('label', { style: S.field }, '认证方式',
-          h('select', { style: S.input, value: volcanoAuth, onChange: event => { setVolcanoAuth(event.target.value); setProbe(undefined) } },
-            h('option', { value: 'aksk' }, 'Access Key（推荐）'),
-            h('option', { value: 'cli' }, '复用本机 arkcli 登录态')),
+          h(Dropdown, { key: 'auth', label: '认证方式', value: volcanoAuth, onChange: event => { setVolcanoAuth(event.target.value); setProbe(undefined) },
+            options: [{ value: 'aksk', label: 'Access Key（推荐）' }, { value: 'cli', label: '复用本机 arkcli 登录态' }] }),
           h('p', { style: S.help }, volcanoAuth === 'aksk'
             ? '额度接口在控制面，只认 Access Key 签名，不认方舟推理 API Key。'
             : '复用本机已登录的官方 arkcli，需要在终端执行过 arkcli auth login volc-sso。')),
         provider === 'volcano' && h('label', { style: S.field }, '套餐类型',
-          h('select', { style: S.input, value: product, onChange: event => setProduct(event.target.value) },
-            h('option', { value: '', disabled: true }, '请选择套餐类型'),
-            Object.entries(volcanoProducts).map(([value, label]) => h('option', { key: value, value }, label))),
+          h(Dropdown, { key: 'product', label: '套餐类型', value: product, onChange: event => setProduct(event.target.value),
+            placeholder: '请选择套餐类型',
+            options: Object.entries(volcanoProducts).map(([value, label]) => ({ value, label })) }),
           h('p', { style: { ...S.help, ...(product ? {} : { color: C.warn }) } },
             product ? '插件按这个套餐查询，不再自动探测。' : '请手动选择你的火山方舟套餐类型。')),
         provider === 'volcano' && volcanoAuth === 'aksk' && h('p', { style: S.help },
@@ -849,6 +976,10 @@ window.__ModuleLoader__.load({
       const [sort, setSort] = useState('default')
       // Per-account fold flags, so a dense list can be reduced to one line per subscription.
       const [folded, setFolded] = useState({})
+      // The filter strip's scroll state. Declared after every pre-existing hook on purpose: the test
+      // harness seeds App's first hook slots by position.
+      const tabsRef = useRef(null)
+      const [tabScroll, setTabScroll] = useState({ left: false, right: false })
       const timeout = (promise, label) => new Promise((resolve, reject) => {
         const timer = setTimeout(() => reject(new Error(`${label}超时，请点重试`)), 12000)
         promise.then(value => { clearTimeout(timer); resolve(value) }, failure => { clearTimeout(timer); reject(failure) })
@@ -907,6 +1038,33 @@ window.__ModuleLoader__.load({
           ))
         return () => { for (const timer of timers) clearInterval(timer) }
       }, [refreshMinutes, (data?.accounts ?? []).map(account => `${account.id}:${account.refreshMinutes ?? ''}:${account.enabled}`).join('|')])
+      // The arrows appear only when the strip actually overflows, and each side hides once it reaches
+      // its end. Every read is guarded: outside a real DOM there is nothing to measure.
+      const syncTabs = () => {
+        const element = tabsRef.current
+        if (!element || typeof element.scrollWidth !== 'number' || typeof element.clientWidth !== 'number') return
+        const room = element.scrollWidth - element.clientWidth
+        const next = { left: element.scrollLeft > 1, right: room - element.scrollLeft > 1 }
+        setTabScroll(current => (current.left === next.left && current.right === next.right ? current : next))
+      }
+      const scrollTabs = delta => {
+        const element = tabsRef.current
+        if (!element || typeof element.scrollBy !== 'function') return
+        const calm = typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+          && window.matchMedia('(prefers-reduced-motion: reduce)').matches
+        element.scrollBy({ left: delta, behavior: calm ? 'auto' : 'smooth' })
+      }
+      const tabSignature = `${view}:${(data?.accounts ?? []).map(account => account.provider).join(',')}`
+      useEffect(() => {
+        const element = tabsRef.current
+        if (!element) return
+        syncTabs()
+        if (typeof window === 'undefined' || typeof window.ResizeObserver !== 'function') return
+        // The dock can be resized, so re-measure when its width changes.
+        const observer = new window.ResizeObserver(() => syncTabs())
+        observer.observe(element)
+        return () => observer.disconnect()
+      }, [tabSignature])
       const probe = async provider => {
         try {
           const result = await timeout(api.probe(), '检测登录态')
@@ -974,31 +1132,38 @@ window.__ModuleLoader__.load({
       })
       const foldOne = id => setFolded(value => ({ ...value, [id]: !value[id] }))
       // A provider's chip reflects the worst outcome among its accounts.
-      const providerTone = key => {
-        const list = accounts.filter(account => account.provider === key)
-        if (list.some(account => snapshots[account.id]?.error)) return C.danger
-        if (list.some(account => snapshots[account.id]?.status === 'ok')) return C.live
-        return C.idle
-      }
-      const overallTone = accounts.some(account => snapshots[account.id]?.error) ? C.danger
-        : accounts.some(account => snapshots[account.id]?.status === 'ok') ? C.live : C.idle
       return h('div', { style: S.root },
         h('header', { style: S.header },
-          h('div', null,
-            h('div', { style: S.subtitle }, accounts.length === 0 ? '尚未添加账号' : `${accounts.length} 个账号 · ${providerKeys.length} 家供应商`, h('span', { style: { ...S.badge, marginLeft: 6 } }, BUILD))),
-          h('div', { style: S.inline },
-            accounts.length > 1 && h('select', {
-              style: S.sortSelect, value: sort, 'aria-label': '排序方式',
-              title: '排序方式', onChange: event => setSort(event.target.value),
-            },
-              h('option', { value: 'default' }, '默认顺序'),
-              h('option', { value: 'low' }, '剩余最少优先'),
-              h('option', { value: 'high' }, '剩余最多优先'),
-              h('option', { value: 'name' }, '按名称')),
-            accounts.length > 0 && Button({ label: allFolded ? '全部展开' : '全部折叠', iconOnly: true, onClick: toggleAllFolded },
+          // The filter strip and the toolbar share one row. The strip takes the free space and scrolls
+          // sideways when the segments do not fit; the toolbar keeps its natural width.
+          view !== 'form' && accounts.length > 0 && h('div', { style: S.filterRow },
+            tabScroll.left && Button({ label: '向左滚动订阅筛选', iconOnly: true, compact: true, onClick: () => scrollTabs(-160) },
+              h(Icon, { name: 'left', size: 12 })),
+            h('div', { ref: tabsRef, style: S.tabsScroller, onScroll: syncTabs },
+              h('div', { style: S.pills },
+                h(Pill, { label: `全部 ${accounts.length}`, active: effectiveTab === 'all', onClick: () => setTab('all') }),
+                providerKeys.map(key => h(Pill, {
+                  key, label: `${providerNames[key] || key} ${accounts.filter(account => account.provider === key).length}`,
+                  active: effectiveTab === key, onClick: () => setTab(key),
+                })))),
+            tabScroll.right && Button({ label: '向右滚动订阅筛选', iconOnly: true, compact: true, onClick: () => scrollTabs(160) },
+              h(Icon, { name: 'right', size: 12 }))),
+          h('div', { style: S.headerTools },
+            accounts.length > 1 && h(Dropdown, {
+              key: 'sort', compact: true, align: 'right',
+              label: '排序方式', title: '排序方式', value: sort,
+              onChange: event => setSort(event.target.value),
+              options: [
+                { value: 'default', label: '默认顺序' },
+                { value: 'low', label: '剩余最少优先' },
+                { value: 'high', label: '剩余最多优先' },
+                { value: 'name', label: '按名称' },
+              ],
+            }),
+            accounts.length > 0 && Button({ label: allFolded ? '全部展开' : '全部折叠', iconOnly: true, compact: true, onClick: toggleAllFolded },
               h(Icon, { name: allFolded ? 'unfold' : 'fold', size: 14 })),
-            Button({ label: '添加订阅', primary: view !== 'form', iconOnly: true, disabled: busy.form || view === 'form', onClick: openAdd }, h(Icon, { name: 'plus', size: 14 })),
-            accounts.length > 0 && Button({ label: '刷新全部', iconOnly: true, disabled: busy.all || busy.form, onClick: () => refresh() },
+            Button({ label: '添加订阅', primary: view !== 'form', iconOnly: true, compact: true, disabled: busy.form || view === 'form', onClick: openAdd }, h(Icon, { name: 'plus', size: 14 })),
+            accounts.length > 0 && Button({ label: '刷新全部', iconOnly: true, compact: true, disabled: busy.all || busy.form, onClick: () => refresh() },
               h(RefreshIcon, { spinning: busy.all, label: '正在刷新全部账号' })))),
         error && h('div', { style: { ...S.error, display: 'flex', justifyContent: 'space-between', gap: 8, alignItems: 'center' } },
           h('span', null, error),
@@ -1015,12 +1180,6 @@ window.__ModuleLoader__.load({
               h('h2', { style: { ...S.title, fontSize: 14 } }, '还没有订阅账号'),
               h('p', { style: S.help }, '选择供应商后填入 API Key；Kimi 与火山可直接复用本机登录态。'),
               Button({ label: '添加订阅', primary: true, onClick: openAdd }, '+ 添加订阅')),
-            accounts.length > 0 && h('div', { style: { ...S.pills, paddingBottom: 2 } },
-              h(Pill, { label: `全部 ${accounts.length}`, active: effectiveTab === 'all', tone: overallTone, onClick: () => setTab('all') }),
-              providerKeys.map(key => h(Pill, {
-                key, label: `${providerNames[key] || key} ${accounts.filter(account => account.provider === key).length}`,
-                active: effectiveTab === key, tone: providerTone(key), onClick: () => setTab(key),
-              }))),
             shown.length === 0 && accounts.length > 0 && h('div', { style: S.empty }, h('p', { style: { margin: 0 } }, '该供应商下没有账号')),
             ordered.map(account => h(AccountCard, { account, key: account.id, snapshot: snapshots[account.id], busy: busy[account.id] || busy.all, onRefresh: refresh, onEdit: openEdit, folded: Boolean(folded[account.id]), onFold: foldOne })),
             discovered.length > 0 && h('section', { style: S.card },

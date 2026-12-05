@@ -241,7 +241,10 @@ test('The design system follows the reference tokens', async () => {
 
   // Palette channels from the requested spec.
   assert.match(source, /canvas: mix\(4\)/, 'canvas is a light cold grey over the base surface')
-  assert.match(source, /card: 'var\(--dsw-alias-bg-base/, 'cards are the pure surface color')
+  assert.match(source, /card: 'var\(--dsw-alias-bg-layer-1/, 'cards sit on the host layer-1 surface')
+  // Borders and the hover fill now come from the host's alias tokens rather than hand-mixed alphas.
+  assert.match(source, /border: 'var\(--dsw-alias-border-l3/, 'the card outline is border-l3')
+  assert.match(source, /subtle: 'var\(--dsw-alias-interactive-bg-hover/, 'the track uses the interactive fill')
   assert.match(source, /ink: INK/, 'solid controls use the ink token')
   assert.match(source, /onInk: ON_INK/, 'ink controls invert their text color')
 
@@ -250,14 +253,24 @@ test('The design system follows the reference tokens', async () => {
   assert.match(source, /#7c3aed, #8b5cf6/, 'mid headroom uses the violet gradient')
   assert.match(source, /#d97706, #f59e0b/, 'tight headroom uses the amber gradient')
 
-  // Unused track is a diagonal hatch; status dot is the leaf green; figures are tabular.
+  // Unused track is a diagonal hatch; the card header's status dot is leaf green; figures are tabular.
   assert.match(source, /repeating-linear-gradient\(-45deg/, 'the unused track is hatched')
   assert.match(source, /#22c55e/, 'the live status dot is leaf green')
   assert.match(source, /fontVariantNumeric: 'tabular-nums'/, 'figures align on tabular numerals')
 
-  // Segmented control: the active segment is the ink fill.
-  assert.match(source, /pillOn: \{ background: C\.ink, color: C\.onInk/, 'the selected filter segment is ink-filled')
-  assert.match(source, /sqDot:/, 'filter segments carry a square dot')
+  // Segmented control: the selected segment is the one raised surface — a light pill riding the
+  // soft elevation shadow — while the unselected ones stay flat on the track (the shape DSH itself
+  // uses for its 对话/工作 switch). An ink fill read as one blob with the track.
+  assert.match(source, /pillOn: \{ background: C\.card, color: C\.text, fontWeight: 600/, 'the selected segment is the raised light pill')
+  // The raised segment carries the host's elevation token, not a hand-written shadow.
+  assert.match(source, /pillOn: \{[^}]*boxShadow: C\.shadowSoft/, 'and it carries the elevation token')
+  assert.match(source, /shadowSoft: 'var\(--dsw-elevation-soft/, 'the elevation token is the host alias')
+  assert.match(source, /pill: \{[^}]*border: 'none'[^}]*background: 'transparent'/, 'unselected segments are flat and borderless')
+  // The filter segments carry no status dot: each card's header already reports the same tone, the
+  // dot read green whenever any account of the provider had been fetched, and on the selected
+  // segment it was painted with the inverted text colour — invisible on the light pill.
+  assert.doesNotMatch(source, /sqDot:/, 'filter segments carry no redundant status dot')
+  assert.doesNotMatch(source, /providerTone|overallTone/, 'and no unused tone helpers remain')
 })
 
 test('The card header uses an edit icon and keeps debug out of the card', async () => {
@@ -750,29 +763,36 @@ test('Saving an account re-queries every account, so the rest of the panel is no
 })
 
 test('Volcengine asks for the plan family by hand instead of probing for it', async () => {
-  const app = boot(undefined, { view: 'form', provider: 'volcano' })
-  await app.api.apply(app.ctx)
-  const api = Object.fromEntries(['list', 'refresh', 'saveAccount', 'removeAccount', 'importAccount', 'probe', 'testAccount']
-    .map(name => [name, async () => ({ ok: true, value: { accounts: [], discovered: [], snapshots: [], refreshMinutes: 5 } })]))
-  assert.deepEqual(renderAll(app, api), [], 'the Volcengine form must render')
+  const app = statefulBoot(undefined, { view: 'form' })
+  await app.mount()
+  const host = {
+    list: async () => ({ accounts: [], discovered: [], refreshMinutes: 5, snapshots: [] }),
+    refresh: async () => ({ snapshots: [] }),
+    probe: async () => ({ kimi: {}, volcano: {} }),
+    saveAccount: async () => ({ ok: true }), removeAccount: async () => ({ ok: true }),
+    importAccount: async () => ({ ok: true }), testAccount: async () => ({ ok: true }),
+  }
+  app.render(host)
+  pickOption(app, host, '供应商', '火山方舟')
 
-  const textOf = node => (node === null || node === undefined ? ''
-    : typeof node === 'string' || typeof node === 'number' ? String(node)
-      : Array.isArray(node) ? node.map(textOf).join('')
-        : typeof node === 'object' ? textOf(node.children) : '')
-  const options = app.elements.filter(element => element.type === 'option')
-  const values = options.map(option => option.props.value)
-  assert.ok(!values.includes('auto'), 'the auto-probe choice is gone')
-  assert.ok(values.includes('coding-plan') && values.includes('agent-plan'), 'the concrete plans are offered')
-  const placeholder = options.find(option => option.props.value === '')
-  assert.ok(placeholder, 'an unselected placeholder is offered')
-  assert.equal(placeholder.props.disabled, true, 'the placeholder cannot be chosen')
-  assert.match(textOf(placeholder), /请选择套餐类型/, 'the placeholder names what to do')
+  const plans = optionLabelsOf(app, host, '套餐类型')
+  assert.ok(!plans.some(text => /^auto$/i.test(text)), 'the auto-probe choice is gone')
+  assert.ok(plans.some(text => /Coding Plan 个人版/.test(text)), 'the Coding Plan is offered')
+  assert.ok(plans.some(text => /Agent Plan 个人版/.test(text)), 'the Agent Plan is offered')
 
-  const buttons = app.elements.filter(element => element.type === 'button')
-  const save = buttons.find(button => button.props['aria-label'] === '保存订阅')
+  // Nothing chosen yet: the trigger itself says what to do, and saving stays blocked.
+  const trigger = dropdownTriggers(app.els).find(element => element.props['aria-label'] === '套餐类型')
+  assert.match(flatText(trigger), /请选择套餐类型/, 'the unselected trigger names what to do')
+  const save = app.els.find(element => element.type === 'button' && element.props['aria-label'] === '保存订阅')
   assert.equal(save.props.disabled, true, 'saving is blocked until a plan is picked')
-  assert.match(textOf(app.elements), /请手动选择你的火山方舟套餐类型/, 'the form explains why')
+  assert.match(flatText(app.els[app.els.length - 1]), /请手动选择你的火山方舟套餐类型/, 'the form explains why')
+
+  // Picking a plan unblocks saving and the trigger shows the choice.
+  pickOption(app, host, '套餐类型', plans.find(text => /Coding Plan 个人版/.test(text)))
+  const chosen = dropdownTriggers(app.els).find(element => element.props['aria-label'] === '套餐类型')
+  assert.match(flatText(chosen), /Coding Plan 个人版/, 'the trigger shows the chosen plan')
+  const saveAfter = app.els.find(element => element.type === 'button' && element.props['aria-label'] === '保存订阅')
+  assert.equal(saveAfter.props.disabled, false, 'choosing a plan unblocks saving')
 })
 
 /** The card order, read from the edit controls, which are one per card in render order. */
@@ -806,19 +826,19 @@ test('Sorting reorders cards by the tightest remaining window', async () => {
   app.render(host)
   assert.deepEqual(cardOrder(app.els), ['GLM', 'MiniMax'], 'the configured order is the default')
 
-  const select = app.els.find(element => element.type === 'select' && element.props['aria-label'] === '排序方式')
-  assert.ok(select, 'the toolbar offers a sort control')
-  select.props.onChange({ target: { value: 'low' } })
-  app.render(host)
+  assert.ok(dropdownTriggers(app.els).some(element => element.props['aria-label'] === '排序方式'), 'the toolbar offers a sort control')
+
+  pickOption(app, host, '排序方式', '剩余最少优先')
   assert.deepEqual(cardOrder(app.els), ['MiniMax', 'GLM'], 'least remaining first')
 
-  select.props.onChange({ target: { value: 'high' } })
-  app.render(host)
+  pickOption(app, host, '排序方式', '剩余最多优先')
   assert.deepEqual(cardOrder(app.els), ['GLM', 'MiniMax'], 'most remaining first')
 
-  select.props.onChange({ target: { value: 'name' } })
-  app.render(host)
+  pickOption(app, host, '排序方式', '按名称')
   assert.deepEqual(cardOrder(app.els), ['GLM', 'MiniMax'], 'alphabetical')
+
+  // Choosing is a button plus a list now, so no native control is left in the panel.
+  assert.equal(app.els.filter(element => element.type === 'select').length, 0, 'the panel no longer uses native selects')
 })
 
 test('A card folds to one line and the toolbar folds every card at once', async () => {
@@ -916,6 +936,40 @@ const flatText = node => (node === null || node === undefined ? ''
   : typeof node === 'string' || typeof node === 'number' ? String(node)
     : Array.isArray(node) ? node.map(flatText).join('')
       : typeof node === 'object' ? flatText(node.children) : '')
+
+
+/** A dropdown's trigger, and the option rows that exist only while it is open. */
+const dropdownTriggers = els => els.filter(element => element.type === 'button' && element.props['aria-haspopup'] === 'listbox')
+const dropdownOptions = els => els.filter(element => element.type === 'button' && element.props.role === 'option')
+
+/** Open a dropdown, click one option by its visible text, and re-render around both steps. */
+function pickOption(app, host, label, optionLabel) {
+  app.render(host)
+  const trigger = dropdownTriggers(app.els).find(element => element.props['aria-label'] === label)
+  if (!trigger) throw new Error(`no dropdown labelled ${label}`)
+  if (trigger.props.disabled) return 'disabled'
+  trigger.props.onClick()
+  app.render(host)
+  const offered = dropdownOptions(app.els)
+  const option = offered.find(element => flatText(element).trim() === optionLabel)
+  if (!option) throw new Error(`no option ${optionLabel} in ${label}; offered: ${offered.map(element => flatText(element).trim()).join(' / ')}`)
+  option.props.onClick()
+  app.render(host)
+  return 'chosen'
+}
+
+/** Open a dropdown, report the option texts it offers, then close it again. */
+function optionLabelsOf(app, host, label) {
+  app.render(host)
+  const trigger = dropdownTriggers(app.els).find(element => element.props['aria-label'] === label)
+  if (!trigger || trigger.props.disabled) return []
+  trigger.props.onClick()
+  app.render(host)
+  const labels = dropdownOptions(app.els).map(element => flatText(element).trim())
+  dropdownTriggers(app.els).find(element => element.props['aria-label'] === label).props.onClick()
+  app.render(host)
+  return labels
+}
 
 test('A successful test fetch shows a preview and the raw remote payload', async () => {
   const seeded = {
@@ -1141,8 +1195,9 @@ test('Walking every reachable panel state never throws', async () => {
   render()
   // A. Accounts view
   for (const pill of ['智谱 GLM 1', 'Kimi Code 1', 'MiniMax 1', '火山方舟 1', '全部 4']) await step(`pill ${pill}`, () => click(pill))
-  const sort = () => selects().find(e => e.props['aria-label'] === '排序方式')
-  for (const mode of ['low', 'high', 'name', 'default']) await step(`sort ${mode}`, () => sort().props.onChange({ target: { value: mode } }))
+  for (const mode of ['剩余最少优先', '剩余最多优先', '按名称', '默认顺序']) {
+    await step(`sort ${mode}`, () => { pickOption(app, host, '排序方式', mode) })
+  }
   for (const label of ['全部折叠', '全部展开', '折叠Kimi', '展开Kimi']) await step(label, () => click(label))
   await step('refresh 智谱', () => click('刷新智谱'))
   await step('refresh all', () => click('刷新全部'))
@@ -1178,14 +1233,13 @@ test('Walking every reachable panel state never throws', async () => {
   // C. Add-new form: every provider, volcano product/auth, region, probe, save failure then success
   await step('add', () => click('添加订阅'))
   // The header's sort select is still mounted in form view, so find the provider select by its options.
-  const providerSelect = () => selects().find(e => optionTexts(e).includes('智谱 GLM'))
-  const formSelects = () => selects().filter(e => e.props['aria-label'] !== '排序方式' && e !== providerSelect())
+  const providerLabel = { kimi: 'Kimi Code', minimax: 'MiniMax', volcano: '火山方舟', glm: '智谱 GLM' }
   for (const provider of ['kimi', 'minimax', 'volcano', 'glm']) {
-    await step(`provider ${provider}`, () => providerSelect().props.onChange({ target: { value: provider } }))
-    for (const select of formSelects()) {
-      for (const option of optionsOf(select)) {
-        if (option.props.disabled || option.props.value === select.props.value) continue
-        await step(`${provider} select "${flatText(option)}"`, () => select.props.onChange({ target: { value: option.props.value } }))
+    await step(`provider ${provider}`, () => { pickOption(app, host, '供应商', providerLabel[provider]) })
+    for (const field of ['区域', '认证方式', '套餐类型']) {
+      const offered = optionLabelsOf(app, host, field)
+      for (const optionLabel of offered) {
+        await step(`${provider} ${field} → ${optionLabel}`, () => { pickOption(app, host, field, optionLabel) })
       }
     }
     if (provider === 'kimi' || provider === 'volcano') await step(`probe ${provider}`, () => click('检测本机登录态'))
@@ -1372,4 +1426,254 @@ test('The form never sends an undefined property, which the gateway rejects outr
   // A DSH reference must not be scrubbed away with the undefined ones.
   const dshSave = sent.find(request => request.account?.id === 'd')
   assert.equal(dshSave.account.credentialRef, 'KIMI_API_KEY', 'a DSH credential reference still reaches the host')
+})
+
+test('The header hides the build number and hover reads as a shadow rather than an outline', async () => {
+  const seeded = {
+    accounts: [
+      { id: 'g', provider: 'glm', title: 'GLM', enabled: true, options: { region: 'cn' }, credentialRef: 'CODING_PLAN_QUOTA_G', credentialSource: 'plugin' },
+      { id: 'k', provider: 'kimi', title: 'Kimi', enabled: true, options: { region: 'cn' }, credentialRef: 'CODING_PLAN_QUOTA_K', credentialSource: 'plugin' },
+    ],
+    discovered: [], refreshMinutes: 5, snapshots: [],
+  }
+  const host = { list: async () => seeded, refresh: async () => ({ snapshots: [] }) }
+  const app = statefulBoot(seeded)
+  await app.mount()
+  app.render(host)
+  const root = app.els[app.els.length - 1]
+  const text = flatText(root)
+
+  // 1) The header no longer spends space on the build tag.
+  assert.doesNotMatch(text, /v0\.1/, 'the header omits the build number')
+
+  // 2) A button's hover must not repaint its border: it deepens the bottom shadow instead.
+  const refresh = app.els.find(element => element.type === 'button' && element.props['aria-label'] === '刷新GLM')
+  const before = refresh.props.style.borderColor
+  refresh.props.onMouseEnter({ currentTarget: { style: { ...refresh.props.style } } })
+  const entered = { ...refresh.props.style }
+  entered.boxShadow = undefined
+  // Re-read the component's own handler through a fresh element, because the handler mutates in place.
+  const target = { style: { borderColor: before, background: refresh.props.style.background } }
+  refresh.props.onMouseEnter({ currentTarget: target })
+  assert.equal(target.style.borderColor, before, 'hover leaves the border colour alone')
+  // The host's own button reacts with its interactive fill, not with a shadow or an outline.
+  assert.notEqual(target.style.background, refresh.props.style.background, 'hover applies the interactive fill')
+  refresh.props.onMouseLeave({ currentTarget: target })
+  assert.equal(target.style.background, refresh.props.style.background, 'leaving restores the resting fill')
+
+  // 3) An inactive provider tab reacts to the pointer too; the active one keeps its solid ink.
+  const allPill = app.els.find(element => element.type === 'button' && element.props['aria-label'] === '全部 2')
+  const providerPill = app.els.find(element => element.type === 'button' && element.props['aria-label'] === '智谱 GLM 1')
+  assert.ok(providerPill, 'the provider tab is rendered')
+  assert.equal(providerPill.props.style.background, 'transparent', 'an inactive tab starts on the track')
+  const hovered = { style: { background: 'transparent', color: 'x', boxShadow: 'none' } }
+  providerPill.props.onMouseEnter({ currentTarget: hovered })
+  assert.notEqual(hovered.style.background, 'transparent', 'an inactive tab takes a fill on hover')
+  assert.equal(hovered.style.boxShadow, 'none', 'but it stays flat: only the selection is raised')
+  providerPill.props.onMouseLeave({ currentTarget: hovered })
+  assert.equal(hovered.style.background, 'transparent', 'leaving clears the hover fill')
+
+  // The active tab is solid ink and must not react, or it would look like it lost its selection.
+  const inkStyle = allPill.props.style.background
+  const activeHover = { style: { background: inkStyle, color: 'x', boxShadow: 'none' } }
+  allPill.props.onMouseEnter({ currentTarget: activeHover })
+  assert.equal(activeHover.style.background, inkStyle, 'the active tab stays solid ink on hover')
+  void entered
+})
+
+test('The form uses the plugin\'s own dropdowns, so no native control can repaint the frame', async () => {
+  // A native select repainted itself while focused and, with `appearance: none`, dropped its stroke —
+  // the reported "the border disappears when I click it". DSH ships no Select primitive either; its own
+  // dropdowns are Menu popups. So the fields are now a button plus our own list.
+  const account = { id: 'g', provider: 'glm', title: 'GLM', enabled: true, options: { region: 'cn' }, credentialRef: 'CODING_PLAN_QUOTA_G', credentialSource: 'plugin' }
+  const seeded = { accounts: [account], discovered: [], refreshMinutes: 5, snapshots: [] }
+  const host = { list: async () => seeded, refresh: async () => ({ snapshots: [] }), probe: async () => ({}) }
+  const app = statefulBoot(seeded, { view: 'form', editing: account })
+  await app.mount()
+  app.render(host)
+
+  assert.equal(app.els.filter(element => element.type === 'select').length, 0, 'no native select is left in the form')
+  const triggers = dropdownTriggers(app.els)
+  assert.ok(triggers.length >= 2, 'each field has a dropdown trigger')
+
+  const provider = triggers.find(element => element.props['aria-label'] === '供应商')
+  const region = triggers.find(element => element.props['aria-label'] === '区域')
+  assert.equal(provider.props.disabled, true, 'the provider is locked while editing')
+  assert.equal(provider.props.style.border, region.props.style.border, 'locked and open triggers share one outline')
+  assert.notEqual(provider.props.style.background, region.props.style.background, 'the lock shows in the fill alone')
+  assert.equal(provider.props.style.opacity, undefined, 'and the locked field is not washed out')
+
+  // Opening renders our own list, with the host's compactList metrics.
+  region.props.onClick()
+  app.render(host)
+  const list = app.els.find(element => element.props.role === 'listbox')
+  assert.ok(list, 'opening renders a listbox')
+  assert.equal(list.props.style.borderRadius, 12, 'the list takes the compact card radius')
+  assert.equal(list.props.style.padding, 4, 'and the compact 4px pad')
+  assert.match(String(list.props.style.boxShadow), /elevation-prominent/, 'raised by the prominent elevation token')
+  const rows = dropdownOptions(app.els)
+  assert.ok(rows.length >= 2, 'the list holds the options')
+  assert.equal(rows[0].props.style.minHeight, 24, 'rows are 24px tall')
+  assert.equal(rows[0].props.style.borderRadius, 8, 'on the small radius')
+  assert.equal(rows[0].props.style.fontSize, 11, 'in the compact 11px text')
+
+  // Choosing closes the list and the trigger shows the choice.
+  rows[0].props.onClick()
+  app.render(host)
+  assert.equal(app.els.filter(element => element.props.role === 'listbox').length, 0, 'choosing closes the list')
+  const regionAfter = dropdownTriggers(app.els).find(element => element.props['aria-label'] === '区域')
+  assert.match(flatText(regionAfter), /国内/, 'and the trigger shows the chosen option')
+})
+
+test('Filter segments carry no status dot; the card header keeps the only one', async () => {
+  // The tab used to repeat the card header's tone as a 6px square. It read green whenever any
+  // account of that provider had been fetched, so it almost never changed, and on the selected
+  // segment it took the inverted text colour — invisible on the light pill.
+  const seeded = {
+    accounts: [
+      { id: 'g', provider: 'glm', title: 'GLM', enabled: true, options: { region: 'cn' }, credentialRef: 'CODING_PLAN_QUOTA_G', credentialSource: 'plugin' },
+      { id: 'k', provider: 'kimi', title: 'Kimi', enabled: true, options: { region: 'cn' }, credentialRef: 'CODING_PLAN_QUOTA_K', credentialSource: 'plugin' },
+    ],
+    discovered: [], refreshMinutes: 5,
+    snapshots: [{ accountId: 'g', status: 'ok', plan: 'Pro', fetchedAt: '2026-12-05T03:00:00.000Z', pools: [] }],
+  }
+  const host = { list: async () => seeded, refresh: async () => ({ snapshots: [] }) }
+  const app = statefulBoot(seeded)
+  await app.mount()
+  app.render(host)
+
+  const pillLabels = ['全部 2', '智谱 GLM 1', 'Kimi Code 1']
+  for (const label of pillLabels) {
+    const pill = app.els.find(element => element.type === 'button' && element.props['aria-label'] === label)
+    assert.ok(pill, `${label} is rendered`)
+    // The label lives in one span; the removed dot would have been a second, sized 6×6 with a fill.
+    const objectChildren = (pill.children || []).flat().filter(child => child && typeof child === 'object')
+    assert.equal(objectChildren.length, 1, `${label} holds only its label`)
+    assert.equal(objectChildren[0].props.style, undefined, `${label} draws no decorated glyph`)
+    assert.deepEqual(objectChildren[0].children, [label], `${label} renders its text alone`)
+  }
+
+  // The card header still reports the state, so nothing was lost by removing the copies. Its dot
+  // style had been referenced as `S.dot` without ever being defined, so it rendered as a bare
+  // background with no size — the only visible dot was the redundant one on the tabs.
+  const headerDots = app.els.filter(element => element.type === 'span'
+    && typeof element.props.style?.background === 'string'
+    && element.props.style.width === 7 && element.props.style.height === 7 && element.props.style.borderRadius === 999)
+  assert.ok(headerDots.length >= 2, 'each card header keeps a sized status dot')
+  for (const dot of headerDots) assert.equal(typeof dot.props.style.background, 'string', 'and it carries a tone colour')
+})
+
+test('The header toolbar stays on one line and its controls shrink instead of wrapping', async () => {
+  // With the caption removed the toolbar became the header's only content, and `flexWrap: wrap`
+  // pushed it onto a second row the moment the dock narrowed. The toolbar must stay on one line:
+  // nowrap, right-aligned, and every control able to shrink.
+  const seeded = {
+    accounts: [
+      { id: 'g', provider: 'glm', title: 'GLM', enabled: true, options: { region: 'cn' }, credentialRef: 'CODING_PLAN_QUOTA_G', credentialSource: 'plugin' },
+      { id: 'k', provider: 'kimi', title: 'Kimi', enabled: true, options: { region: 'cn' }, credentialRef: 'CODING_PLAN_QUOTA_K', credentialSource: 'plugin' },
+    ],
+    discovered: [], refreshMinutes: 5, snapshots: [],
+  }
+  const host = { list: async () => seeded, refresh: async () => ({ snapshots: [] }) }
+  const app = statefulBoot(seeded)
+  await app.mount()
+  app.render(host)
+
+  const header = app.els.find(element => element.type === 'header')
+  assert.ok(header, 'the header is rendered')
+  // The header now holds two groups: the filter strip and the toolbar. Find the toolbar by its sort
+  // control rather than by position.
+  const groups = header.children.flat().filter(child => child && typeof child === 'object')
+  const toolbar = groups.find(group => (group.children || []).flat().some(child => child && child.props?.title === '排序方式'))
+  assert.ok(toolbar, 'the toolbar is in the header')
+  assert.equal(groups.length, 2, 'the header holds the filter strip and the toolbar, nothing else')
+  assert.equal(toolbar.props.style.flexWrap, 'nowrap', 'the toolbar never wraps to a second row')
+  assert.equal(toolbar.props.style.justifyContent, 'flex-end', 'and it stays right-aligned')
+  // The sort control is the widest item; it must be the one that gives way.
+  const sortTrigger = dropdownTriggers(app.els).find(element => element.props['aria-label'] === '排序方式')
+  assert.ok(sortTrigger, 'the sort control is in the toolbar')
+  assert.equal(sortTrigger.props.style.minHeight, 26, 'the compact trigger matches the icon buttons beside it')
+
+  // Every icon button in the toolbar is the compact size, so the row fits without wrapping. The sort
+  // trigger is a dropdown, not an action button, so it is excluded here.
+  for (const button of toolbar.children.flat().filter(child => child && child.type === 'button' && child.props['aria-haspopup'] !== 'listbox')) {
+    assert.equal(button.props.style.height, 26, `${button.props['aria-label']} is compact`)
+  }
+})
+
+test('The panel uses the dock font scale, not the global page scale', () => {
+  // The global Input/Button primitives are sized for the main column (14px text, radius-md, 36px
+  // tall). This panel lives in the right dock, where DSH defines `--dsh-content-font-size-secondary`
+  // (13px) and where the terminal panel runs 13px and dsh-context runs 11px. Copying the global
+  // scale made the whole panel read one size too large.
+  const source = readFileSync(new URL('../client.js', import.meta.url), 'utf8')
+  const lineOf = name => {
+    const line = source.split('\n').find(row => row.trimStart().startsWith(`${name}: {`))
+    assert.ok(line, `${name} is declared`)
+    const size = line.match(/fontSize: ([0-9.]+)/)
+    assert.ok(size, `${name} declares a font size on its own line`)
+    return Number(size[1])
+  }
+  // Body text and form controls sit at 12px; in-card type tops out at 13.
+  assert.equal(lineOf('input'), 12, 'form controls take the dock scale')
+  assert.equal(lineOf('dropdownTrigger'), 12, 'so do the dropdown triggers')
+  assert.equal(lineOf('dropdownItem'), 11, 'and the option rows take the compact 11px')
+  assert.equal(lineOf('name'), 13, 'a card title tops out at 13px')
+  assert.equal(lineOf('title'), 13, 'and the header title matches it')
+
+  // Nothing may reach the global 14px except the empty-state heading.
+  const everySize = [...source.matchAll(/fontSize: ([0-9.]+)/g)].map(match => Number(match[1]))
+  const oversized = everySize.filter(size => size > 13)
+  assert.ok(oversized.length <= 1, `at most the empty-state heading may exceed 13px, got ${oversized.length}`)
+})
+
+test('The filter strip shares the header row and scrolls sideways when it overflows', async () => {
+  // The segments used to sit on a row of their own below the toolbar. They now live in the header
+  // beside the sort control, and overflow is handled by scrolling between two arrow buttons rather
+  // than by wrapping onto a second row.
+  const seeded = {
+    accounts: [
+      { id: 'g', provider: 'glm', title: 'GLM', enabled: true, options: { region: 'cn' }, credentialRef: 'CODING_PLAN_QUOTA_G', credentialSource: 'plugin' },
+      { id: 'k', provider: 'kimi', title: 'Kimi', enabled: true, options: { region: 'cn' }, credentialRef: 'CODING_PLAN_QUOTA_K', credentialSource: 'plugin' },
+      { id: 'm', provider: 'minimax', title: 'MiniMax', enabled: true, options: { region: 'cn' }, credentialRef: 'CODING_PLAN_QUOTA_M', credentialSource: 'plugin' },
+      { id: 'v', provider: 'volcano', title: '火山', enabled: true, options: { product: 'coding-plan', auth: 'aksk' }, credentialRef: 'CODING_PLAN_QUOTA_V', credentialSource: 'plugin' },
+    ],
+    discovered: [], refreshMinutes: 5, snapshots: [],
+  }
+  const host = { list: async () => seeded, refresh: async () => ({ snapshots: [] }) }
+  const app = statefulBoot(seeded)
+  await app.mount()
+  app.render(host)
+
+  const header = app.els.find(element => element.type === 'header')
+  assert.equal(header.props.style.flexWrap, 'nowrap', 'the header is one row')
+
+  // The segments are inside the header, on the same row as the sort control.
+  const headerLabels = app.els
+    .filter(element => element.type === 'button' && element.props['aria-label']?.endsWith(' 1') || element.props?.['aria-label'] === '全部 4')
+    .map(element => element.props['aria-label'])
+  assert.ok(headerLabels.includes('全部 4'), 'the all-accounts segment is rendered')
+  const scroller = app.els.find(element => element.props?.ref !== undefined && element.props?.style?.overflowX === 'hidden')
+  assert.ok(scroller, 'the segment strip has a horizontal scroller')
+  assert.equal(scroller.props.style.overflowY, 'hidden', 'and it never scrolls vertically')
+  assert.equal(typeof scroller.props.onScroll, 'function', 'scrolling re-measures which arrows are needed')
+  assert.doesNotThrow(() => scroller.props.onScroll(), 'measuring without a real DOM is a no-op, not a crash')
+
+  // Segments keep their width and never wrap: they overflow and scroll instead.
+  const strip = scroller.children.flat().find(child => child && typeof child === 'object')
+  assert.equal(strip.props.style.flexWrap, 'nowrap', 'the strip does not wrap')
+  assert.equal(strip.props.style.flex, '0 0 auto', 'the strip keeps its natural width')
+  for (const segment of strip.children.flat().filter(child => child && child.type === 'button')) {
+    assert.equal(segment.props.style.flex, '0 0 auto', `${segment.props['aria-label']} is not squeezed`)
+  }
+
+  // With nothing to scroll the arrows stay out of the way.
+  assert.equal(app.els.filter(element => element.type === 'button' && /滚动订阅筛选/.test(element.props['aria-label'] ?? '')).length, 0,
+    'no scroll arrows when the strip fits')
+
+  // The arrows exist for the overflowing case, each side labelled for assistive tech.
+  const source = readFileSync(new URL('../client.js', import.meta.url), 'utf8')
+  assert.match(source, /label: '向左滚动订阅筛选'/, 'a left arrow is wired')
+  assert.match(source, /label: '向右滚动订阅筛选'/, 'a right arrow is wired')
+  assert.match(source, /scrollBy\(\{ left: delta/, 'and they scroll the strip')
 })

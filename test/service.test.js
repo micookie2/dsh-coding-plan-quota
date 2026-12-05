@@ -17,7 +17,7 @@ function setup() {
     set: async (ref, value) => { secrets.set(ref, value) },
     unset: async ref => { secrets.delete(ref) },
   })
-  const ownRow = { options: { id: 'coding-plan-quota', name: '@local/coding-plan-quota' }, fiber: {} }
+  const ownRow = { options: { id: 'coding-plan-quota', name: 'dsh-coding-plan-quota' }, fiber: {} }
   ctx.provide('configEditor', {
     entries: () => [ownRow],
     configuration: () => [{ entry: { name: '@deepseek-ai/dsh-llm-pi-ai', options: { id: 'llm' } }, inherited: { providers: { glm: { apiKeyEnv: 'GLM_TEST_KEY', baseURL: 'https://open.bigmodel.cn/api/coding/paas/v4' } } } }],
@@ -77,7 +77,7 @@ function ownershipRig() {
   new TypertRegistry(ctx)
   const secrets = new Map([['CODING_PLAN_QUOTA_ABC123', 'test-key']])
   const writes = []
-  const ownRow = { options: { id: 'coding-plan-quota', name: '@local/coding-plan-quota' }, fiber: {} }
+  const ownRow = { options: { id: 'coding-plan-quota', name: 'dsh-coding-plan-quota' }, fiber: {} }
   const foreignRow = { options: { id: 'typert-gateway', name: '@deepseek-ai/dsh-api-gateway' }, fiber: {} }
   const persisted = { accounts: [
     { id: 'abc123', provider: 'glm', title: 'GLM', enabled: true, options: { region: 'cn' }, credentialRef: 'CODING_PLAN_QUOTA_ABC123' },
@@ -152,7 +152,7 @@ test('Saving a second account keeps the first even when the entry reads back emp
   const secrets = new Map()
   // The entry's config reads back empty right after a reload, which previously erased stored accounts.
   let current = {}
-  const ownRow = { options: { id: 'coding-plan-quota', name: '@local/coding-plan-quota' }, fiber: {} }
+  const ownRow = { options: { id: 'coding-plan-quota', name: 'dsh-coding-plan-quota' }, fiber: {} }
   ctx.provide('credentials', {
     describe: async () => ({ configured: true, writable: true }),
     resolve: async ref => secrets.has(ref) ? { value: secrets.get(ref), source: 'file' } : undefined,
