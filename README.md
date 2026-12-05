@@ -26,23 +26,30 @@ A docked right-sidebar panel for DeepSeek Harness that shows the remaining quota
 
 需要 DSH `0.2.3-alpha.3` 或更新的 0.2.x。
 
+从 GitHub Release 的预构建包安装（当前推荐，无需等 npm 发布）：
+
 ```sh
-dsh plugin --profile web add dsh-coding-plan-quota
+dsh plugin --profile web add -w "https://github.com/micookie2/dsh-coding-plan-quota/releases/download/v0.1.10/dsh-coding-plan-quota-0.1.10.tgz"
 ```
 
 或从本仓库源码安装：
 
 ```sh
-dsh plugin --profile web add git+https://github.com/micookie2/dsh-coding-plan-quota.git
+dsh plugin --profile web add github:micookie2/dsh-coding-plan-quota
 ```
 
-然后在 DSH 的 **插件** 页启用「订阅用量」。账号配置保存在 profile 的 `cordis.patch.yml`，密钥保存在 DSH 凭据服务里；卸载插件不会删除凭据。
+装上后重启 DSH 并从左侧菜单打开 **订阅用量** 即可，无需再手动启用——安装命令会把插件登记进 profile 的 `dsh.profile.bundles`（本插件自带 `dsh.bundle` 清单）。
+
+账号配置保存在 profile 的 `cordis.patch.yml`，密钥保存在 DSH 凭据服务里；卸载插件不会删除凭据。
+
+> npm 包 `dsh-coding-plan-quota` 尚未发布；发布后可直接 `dsh plugin --profile web add dsh-coding-plan-quota`。
 
 > 更新插件后，若新增或改动了 Remote 方法，**需要重启 DSH**（宿主按包名缓存方法表，禁用再启用不足以刷新）。仅前端改动时刷新页面即可。
 
 ## 使用
 
 1. 左侧菜单点击 **订阅用量**，内容在右侧停靠面板打开，中间区域仍是当前会话。
+   工具条下方的「显示剩余量 / 显示用量」可全局切换两种读数，设置保存后对所有订阅生效。
 2. 点击 **添加订阅**（`+`），选择供应商并填入凭据；**测试获取** 会用表单里的当前值做一次只读查询，先预览保存后的卡片与 Remote 原文，再决定是否保存。
 3. **从 DSH 账号导入** 可复用已配置模型账号的 `apiKeyEnv` 引用，不复制密钥。
 4. 卡片右上角的铅笔进入编辑；编辑时留空密钥表示不修改。**高级 → 调试** 显示该账号的配置引用与最近快照（不含密钥原文）。

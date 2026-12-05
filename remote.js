@@ -39,6 +39,9 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
     'codingPlanQuota/removeAccount': definition('removeAccount', { request: z.strictObject({ id: z.string() }) }, json()),
     'codingPlanQuota/importAccount': definition('importAccount', { request: z.strictObject({ route: z.string().min(1).max(160) }) }, json()),
     'codingPlanQuota/probe': definition('probe', {}, json()),
+    // Plugin-wide display preference: lead each card with the consumed share instead of the remaining
+    // one. Optional on the wire so a caller can patch one field without restating the others.
+    'codingPlanQuota/saveSettings': definition('saveSettings', { request: z.strictObject({ showUsed: z.boolean().optional() }) }, json()),
     // Dry-run the form's current values without saving anything.
     'codingPlanQuota/testAccount': definition('testAccount', { request: z.strictObject({ account, secret: z.string().max(8192).optional() }) }, json()),
   },

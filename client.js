@@ -5,15 +5,32 @@ window.__ModuleLoader__.load({
     const z = require('zod')
     const h = React.createElement
     const { useEffect, useRef, useState } = React
-    const BUILD = 'v0.1'
+    const BUILD = 'v0.1.15'
     // The panel id keys both the left-menu row and the `main` body, so it must be unique per install.
     const PANEL_ID = 'subscription-quota'
     // The right-dock tab type; `sidebarRight.openTab` addresses the tab by this kind.
     const kind = 'coding-plan-quota'
     const PANEL_TITLE = '订阅用量'
     const packageName = 'dsh-coding-plan-quota'
-    const methods = ['list', 'refresh', 'saveAccount', 'removeAccount', 'importAccount', 'probe', 'testAccount']
+    const methods = ['list', 'refresh', 'saveAccount', 'removeAccount', 'importAccount', 'probe', 'testAccount', 'saveSettings']
     const noArg = name => name === 'list' || name === 'probe'
+    /**
+     * The percentage a card leads with, honouring the plugin-wide 显示用量 switch.
+     *
+     * Providers report the remaining share; the consumed share is derived from it so both readings
+     * come from one number and can never disagree. Returns undefined when the window carries no
+     * ratio at all, which the callers render as a "no figure" state rather than as zero.
+     */
+    const shownPercent = (item, showUsed) => {
+      const remaining = item?.remainingPercent
+      if (typeof remaining !== 'number' || !Number.isFinite(remaining)) return undefined
+      const clamped = Math.max(0, Math.min(100, remaining))
+      return showUsed ? 100 - clamped : clamped
+    }
+    // Sort labels in display order; the menu and the trigger tooltip both read this table.
+    const SORT_LABELS = {
+      default: '默认顺序', low: '剩余最少优先', high: '剩余最多优先', name: '按名称',
+    }
     const providerNames = { glm: '智谱 GLM', minimax: 'MiniMax', kimi: 'Kimi Code', opencode: 'OpenCode Go', volcano: '火山方舟' }
     // arkcli exposes four subscription buckets; "auto" lets the CLI discover whichever are active.
     // The plan family is picked by hand: probing several products in turn made it unclear which
@@ -70,6 +87,21 @@ window.__ModuleLoader__.load({
       ok: 'var(--dsw-alias-state-success-primary, #1a7f37)',
     }
     /** Headroom fill: cobalt when ample, violet mid, amber when tightening. */
+    /**
+     * Hover handlers for a bare <button> trigger.
+     *
+     * The popup triggers cannot use `Button` (it owns the caption layout), so they had no hover at
+     * all — the sort and settings controls were the only clickable things in the panel that stayed
+     * inert under the pointer. This applies the same interactive fill the host uses.
+     *
+     * @param base - the trigger's resting background, restored on leave.
+     * @param disabled - suppress the response while the control cannot act.
+     * @returns the pointer handlers to spread onto the button.
+     */
+    const hoverFor = (base, disabled = false) => ({
+      onMouseEnter: event => { if (!disabled) event.currentTarget.style.background = 'var(--dsw-alias-interactive-bg-hover, rgba(24,24,27,0.06))' },
+      onMouseLeave: event => { if (!disabled) event.currentTarget.style.background = base },
+    })
     const fillFor = percent => {
       if (percent === undefined || percent >= 70) return 'linear-gradient(90deg, #2563eb, #3b82f6)'
       if (percent >= 45) return 'linear-gradient(90deg, #7c3aed, #8b5cf6)'
@@ -87,7 +119,6 @@ window.__ModuleLoader__.load({
       // strip disappeared. Pinning the shrink factor keeps the row at its content height; the clipping
       // is not needed, because `filterRow` already clips what would overlap the toolbar.
       header: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, flexWrap: 'nowrap', flexShrink: 0, minWidth: 0 },
-      subtitle: { fontSize: 12, color: C.sub, marginTop: 1 },
       title: { fontSize: 13, fontWeight: 600, margin: 0, color: C.text, letterSpacing: '-0.01em' },
       card: { background: C.card, border: `1px solid ${C.border}`, borderRadius: C.radiusMd, padding: '9px 10px 8px', display: 'flex', flexDirection: 'column', gap: 7, boxShadow: C.shadowSoft },
       // The card header's status dot. It had been referenced as `S.dot` while only ever defined in
@@ -96,7 +127,6 @@ window.__ModuleLoader__.load({
       dot: { width: 7, height: 7, borderRadius: 999, flex: '0 0 auto', display: 'inline-block' },
       cardTitle: { display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 8 },
       name: { fontWeight: 600, fontSize: 13, color: C.text, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
-      plan: { color: C.sub, fontSize: 12, marginTop: 1 },
       pool: { display: 'flex', flexDirection: 'column', gap: 3 },
       poolLabel: { fontSize: 12, color: C.sub },
       rowTop: { display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: 8 },
@@ -131,6 +161,13 @@ window.__ModuleLoader__.load({
       // 24px with 2px 6px padding on radius-sm and 11px/17px text.
       dropdownList: { position: 'absolute', top: 'calc(100% + 4px)', left: 0, zIndex: 100, boxSizing: 'border-box', minWidth: '100%', maxWidth: 240, maxHeight: 220, overflowY: 'auto', padding: 4, display: 'flex', flexDirection: 'column', gap: 0, border: 'none', borderRadius: 12, background: C.card, boxShadow: 'var(--dsw-elevation-prominent, 0 8px 24px rgba(16,24,40,0.18))' },
       dropdownItem: { display: 'flex', alignItems: 'center', gap: 5, width: '100%', minHeight: 24, padding: '2px 6px', border: 'none', borderRadius: 8, background: 'transparent', color: C.text, font: 'inherit', fontSize: 11, lineHeight: '17px', textAlign: 'left', cursor: 'pointer', whiteSpace: 'nowrap', outline: 'none' },
+      // A group label inside a popup menu: the sort and display choices live in one panel now, and an
+      // unlabelled mixed list would not say which half a row belongs to.
+      menuSection: { padding: '4px 6px 2px', fontSize: 10, letterSpacing: '0.04em', textTransform: 'uppercase', color: C.sub },
+      menuTick: { color: C.ok, flex: '0 0 auto', display: 'inline-flex' },
+      // The measured popup: same chrome as `dropdownList`, but positioned against the viewport so the
+      // header's `overflow: hidden` cannot clip it. `maxHeight` is kept so a long list still scrolls.
+      dropList: { position: 'fixed', zIndex: 1000, boxSizing: 'border-box', maxHeight: 220, overflowY: 'auto', padding: 4, display: 'flex', flexDirection: 'column', gap: 0, border: 'none', borderRadius: 12, background: C.card, boxShadow: 'var(--dsw-elevation-prominent, 0 8px 24px rgba(16,24,40,0.18))' },
       // The caret is ours now that the native one is suppressed.
       caret: { display: 'inline-flex', alignItems: 'center', justifyContent: 'center', width: 16, height: 16, flex: '0 0 auto', color: C.sub, pointerEvents: 'none' },
       importRow: { display: 'flex', alignItems: 'center', gap: 8, borderTop: `1px solid ${C.borderSoft}`, padding: '9px 0' },
@@ -156,6 +193,11 @@ window.__ModuleLoader__.load({
       // The strip has priority over the toolbar: `basis auto` (not 0) means it keeps claiming its
       // content width, so it is never squeezed to nothing — a zero-basis row could collapse to the
       // point where the whole bar disappeared. The toolbar gives way instead (see headerTools).
+      // The display switch sits on its own thin row under the header and hugs the right edge: it is
+      // the first thing above the cards, so it never needs a scroll to reach, and it costs the header
+      // toolbar no width — that row is already the first thing to be clipped on a narrow dock.
+      viewRow: { display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 6, marginTop: -2 },
+      viewHint: { fontSize: 11, color: C.sub },
       filterRow: { display: 'flex', alignItems: 'center', gap: 2, flex: '1 1 auto', minWidth: 0, overflow: 'hidden' },
       // `overflow: hidden` still scrolls programmatically, so the arrows work without a scrollbar
       // taking a row of height — and the panel cannot draw a stylesheet to hide one anyway.
@@ -177,6 +219,13 @@ window.__ModuleLoader__.load({
       pill: { display: 'inline-flex', alignItems: 'center', gap: 6, height: 24, padding: '0 10px', borderRadius: 999, border: 'none', background: 'transparent', color: C.sub, font: 'inherit', fontSize: 12, cursor: 'pointer', whiteSpace: 'nowrap', boxShadow: 'none', transition: 'background-color 120ms ease, color 120ms ease, box-shadow 120ms ease', flex: '0 0 auto' },
       pillOn: { background: C.card, color: C.text, fontWeight: 600, fontVariantNumeric: 'tabular-nums', boxShadow: C.shadowSoft },
       pillDot: { width: 6, height: 6, borderRadius: 2, flex: '0 0 auto', display: 'inline-block' },
+      // One unbroken row for the card-head controls. `S.inline` wraps, which pushed the trailing
+      // buttons onto a second line once the timestamp and refresh joined them. The timestamp is the
+      // only shrinkable item, so the row yields there instead of wrapping.
+      headTools: { display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'nowrap', flex: '0 1 auto', minWidth: 0 },
+      // The timestamp gives way before any button does, so the card-head controls always fit.
+      headTime: { fontSize: 11, color: C.sub, whiteSpace: 'nowrap', overflow: 'hidden',
+        textOverflow: 'ellipsis', flex: '1 1 auto', minWidth: 0 },
       cardHead: { display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 8 },
       headL: { minWidth: 0, display: 'flex', flexDirection: 'column', gap: 1 },
       nameRow: { display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 },
@@ -220,6 +269,17 @@ window.__ModuleLoader__.load({
       edit: 'M4 20h4L19 9a2.5 2.5 0 0 0-3.5-3.5L4.5 16.5 4 20Z',
       // Wrench: advanced actions inside the form.
       tune: 'M4 8h10M18 8h2M4 16h4M12 16h8M14 5v6M8 13v6',
+      // Settings: the product's own gear, copied from @deepseek-ai/dsh-client-ui-primitives
+      // (`dsw-icon-settings-outline-regular`). It is a 16px glyph with a 1px stroke, so it is drawn in
+      // its native box and stroke instead of the 24px grid the other icons here use — a hand-drawn
+      // cog at 24px read as a sun, and matching the host is the point.
+      settings: {
+        viewBox: '.5 .5 15 15', strokeWidth: 1, box: 16,
+        paths: [
+          'M8 9.75012C8.9665 9.75012 9.75 8.96662 9.75 8.00012C9.75 7.03362 8.9665 6.25012 8 6.25012C7.0335 6.25012 6.25 7.03362 6.25 8.00012C6.25 8.96662 7.0335 9.75012 8 9.75012Z',
+          'M13.0107 7.79377C12.9505 7.89401 12.9205 7.94413 12.9205 7.99951C12.9205 8.0549 12.9505 8.10502 13.0106 8.20528L13.9849 9.83006C14.045 9.93029 14.0751 9.9804 14.0751 10.0358C14.0751 10.0911 14.045 10.1413 13.9849 10.2415L13.0037 11.8777C12.9468 11.9726 12.9184 12.0201 12.8725 12.0461C12.8267 12.072 12.7713 12.072 12.6607 12.072H10.6704C10.5598 12.072 10.5045 12.072 10.4586 12.098C10.4128 12.1239 10.3843 12.1714 10.3274 12.2662L9.33825 13.9142C9.28133 14.009 9.25287 14.0564 9.20703 14.0823C9.16118 14.1083 9.10588 14.1083 8.99529 14.1083H7.00486C6.89426 14.1083 6.83896 14.1083 6.79312 14.0823C6.74727 14.0564 6.71881 14.009 6.6619 13.9142L5.67273 12.2662C5.61581 12.1714 5.58735 12.1239 5.54151 12.098C5.49566 12.072 5.44036 12.072 5.32977 12.072H3.33945C3.2288 12.072 3.17347 12.072 3.12761 12.0461C3.08176 12.0201 3.0533 11.9726 2.9964 11.8777L2.0152 10.2415C1.9551 10.1413 1.92505 10.0911 1.92505 10.0358C1.92505 9.9804 1.9551 9.93029 2.0152 9.83006L2.98951 8.20528C3.04963 8.10502 3.07969 8.0549 3.07969 7.99951C3.07968 7.94413 3.04961 7.89401 2.98946 7.79377L2.01529 6.17011C1.95514 6.06987 1.92507 6.01975 1.92507 5.96437C1.92506 5.90899 1.95512 5.85886 2.01524 5.7586L2.9964 4.1224C3.0533 4.0275 3.08176 3.98005 3.12761 3.95408C3.17347 3.92811 3.2288 3.92811 3.33945 3.92811H5.32977C5.44036 3.92811 5.49566 3.92811 5.54151 3.90216C5.58735 3.87621 5.61581 3.82879 5.67273 3.73397L6.6619 2.08599C6.71881 1.99116 6.74727 1.94375 6.79312 1.9178C6.83896 1.89185 6.89426 1.89185 7.00486 1.89185H8.99529C9.10588 1.89185 9.16118 1.89185 9.20703 1.9178C9.25287 1.94375 9.28133 1.99116 9.33825 2.08599L10.3274 3.73397C10.3843 3.82879 10.4128 3.87621 10.4586 3.90216C10.5045 3.92811 10.5598 3.92811 10.6704 3.92811H12.6607C12.7713 3.92811 12.8267 3.92811 12.8725 3.95408C12.9184 3.98005 12.9468 4.0275 13.0037 4.1224L13.9849 5.7586C14.045 5.85886 14.0751 5.90899 14.0751 5.96437C14.0751 6.01975 14.045 6.06987 13.9849 6.17011L13.0107 7.79377Z',
+        ],
+      },
       // Plus: the add affordance in the toolbar.
       plus: 'M12 5v14M5 12h14',
       // Chevrons: one card's fold state.
@@ -282,11 +342,24 @@ window.__ModuleLoader__.load({
     }
 
     function Icon({ name, size = 13 }) {
+      // Most glyphs here are single 24px paths. A few are adopted from the product's own icon set, which
+      // ships a different artboard, stroke weight, and path count; those declare their geometry inline
+      // so the drawn shape matches the host instead of being re-approximated on the 24px grid.
+      const spec = ICONS[name]
+      const custom = spec && typeof spec === 'object'
+      const paths = custom ? spec.paths : [spec]
+      const box = custom ? spec.box : 24
+      const rendered = custom && spec.box ? Math.round(size * (spec.box / 24)) : size
       return h('svg', {
-        width: size, height: size, viewBox: '0 0 24 24', fill: 'none',
-        stroke: 'currentColor', strokeWidth: 1.8, strokeLinecap: 'round', strokeLinejoin: 'round',
+        width: rendered, height: rendered,
+        viewBox: custom ? spec.viewBox : '0 0 24 24',
+        fill: 'none', stroke: 'currentColor',
+        strokeWidth: custom ? spec.strokeWidth : 1.8,
+        strokeLinecap: 'round', strokeLinejoin: 'round',
         'aria-hidden': true, style: { display: 'block', flex: '0 0 auto' },
-      }, h('path', { d: ICONS[name] }))
+      // Spread the paths: the renderer takes variadic children, and a single array child would nest
+      // them one level deeper than a real <svg> does.
+      }, ...paths.map((d, index) => h('path', { key: index, d, vectorEffect: 'non-scaling-stroke' })))
     }
     /**
      * Indeterminate progress ring for a first load whose duration is not measurable.
@@ -485,10 +558,13 @@ window.__ModuleLoader__.load({
         h('span', { style: { opacity: 0.75 } }, label),
         h('span', { style: { color: C.text, fontWeight: 600 } }, value))
     }
-    function WindowRow({ item }) {
-      const percent = item.remainingPercent
+    function WindowRow({ item, showUsed = false }) {
+      // `remaining` stays the source of truth for health: the colour must mean the same thing in both
+      // modes, so a nearly-exhausted window reads orange whether it is shown as 5% left or 95% used.
+      const remaining = typeof item.remainingPercent === 'number' ? Math.max(0, Math.min(100, item.remainingPercent)) : undefined
+      const shown = shownPercent(item, showUsed)
       const reset = item.resetAt ? `${formatTime(item.resetAt)} 重置` : (item.note || '按供应商窗口恢复')
-      const left = percent === undefined ? '未提供比例' : `剩余 ${Math.round(percent)}%`
+      const left = shown === undefined ? '未提供比例' : `${showUsed ? '已用' : '剩余'} ${Math.round(shown)}%`
       const usedText = item.used === undefined
         ? null
         : `${item.used}${item.total === undefined ? '' : ` / ${item.total}`}${item.unit ? ` ${item.unit}` : ''}`
@@ -496,14 +572,15 @@ window.__ModuleLoader__.load({
         h('div', { style: S.rowTop },
           h('span', { style: { color: C.text, fontWeight: 500 } }, item.label),
           h('span', { style: { ...S.metaInline, fontWeight: 600, color: C.text } }, left)),
-        // The hatched background only shows through the unused part of the window.
-        h('div', { style: S.bar, role: 'progressbar', 'aria-label': `${item.label}剩余额度`, 'aria-valuenow': percent === undefined ? 0 : Math.round(percent), 'aria-valuemin': 0, 'aria-valuemax': 100 },
-          percent !== undefined && h('div', { style: { height: '100%', width: `${Math.max(0, Math.min(100, percent))}%`, background: fillFor(percent), borderRadius: 99 } })),
+        // The bar always draws the figure it is labelled with, so the filled part matches the number
+        // above it; the hatched track is simply what is left over.
+        h('div', { style: S.bar, role: 'progressbar', 'aria-label': `${item.label}${showUsed ? '已用' : '剩余'}额度`, 'aria-valuenow': shown === undefined ? 0 : Math.round(shown), 'aria-valuemin': 0, 'aria-valuemax': 100 },
+          shown !== undefined && h('div', { style: { height: '100%', width: `${shown}%`, background: fillFor(remaining), borderRadius: 99 } })),
         h('div', { style: { ...S.meta, justifyContent: 'flex-start', flexWrap: 'wrap', gap: 4 } },
           usedText && h(Chip, { label: '已用', value: usedText }),
           item.remaining !== undefined && h(Chip, { label: '接口余量', value: `${item.remaining}${item.unit ? ` ${item.unit}` : ''}` }),
           h('span', { style: S.metaInline }, reset)),
-        percent === undefined && item.remaining === undefined && h('div', { style: { ...S.meta, color: C.warn } }, '该窗口未返回可解析的余量'),
+        shown === undefined && item.remaining === undefined && h('div', { style: { ...S.meta, color: C.warn } }, '该窗口未返回可解析的余量'),
       )
     }
     /**
@@ -549,30 +626,140 @@ window.__ModuleLoader__.load({
      * made the outline vanish on click. A button plus our own list fixes both, and the list takes the
      * host's compactList metrics so it still looks like DSH.
      */
-    function Dropdown({ label, value, options, onChange, disabled = false, title, placeholder, compact = false, align = 'left', iconOnly = false, icon = 'down' }) {
+    /**
+     * Popup state shared by the select control and the settings menu.
+     *
+     * The list is drawn with `position: fixed` from coordinates measured when it opens, for one
+     * reason: the toolbar holding these controls clips its overflow (`overflow: hidden`, added so a
+     * squeezed header cannot paint over its neighbours), and an absolutely positioned child is
+     * clipped by that ancestor — the sort menu did open, it was simply invisible. Fixed positioning
+     * is measured against the viewport, so no ancestor clip applies and no portal host is needed.
+     *
+     * @param align - which edge of the trigger the list is pinned to.
+     * @returns the open flag, both refs, the measured style, and a toggle that measures first.
+     */
+    function usePopup(align = 'left') {
       const [open, setOpen] = useState(false)
+      const [placement, setPlacement] = useState(undefined)
       const wrapRef = useRef(null)
+      const listRef = useRef(null)
+      // Place the list under the trigger, flipping above it when there is no room below. Without a
+      // measurable trigger (a non-DOM test environment) the caller keeps its anchored fallback.
+      const place = () => {
+        const trigger = wrapRef.current
+        if (!trigger || typeof trigger.getBoundingClientRect !== 'function') { setPlacement(undefined); return }
+        const rect = trigger.getBoundingClientRect()
+        const viewportHeight = typeof window === 'undefined' ? 0 : window.innerHeight
+        const viewportWidth = typeof window === 'undefined' ? 0 : window.innerWidth
+        const width = Math.min(240, Math.max(rect.width, 120))
+        const roomBelow = viewportHeight - rect.bottom
+        const above = roomBelow < 180
+        // Keep the popup inside the viewport horizontally; `align: right` pins it to the trigger's
+        // trailing edge, which is what the toolbar's right-aligned control expects.
+ const rawLeft = align === 'right' ? rect.right - width : rect.left
+        const left = Math.max(4, Math.min(rawLeft, Math.max(4, viewportWidth - width - 4)))
+        setPlacement({
+          position: 'fixed', width, left,
+          ...(above ? { bottom: viewportHeight - rect.top + 4 } : { top: rect.bottom + 4 }),
+        })
+      }
       useEffect(() => {
         if (!open) return
         const onDown = event => {
           const wrap = wrapRef.current
+          const list = listRef.current
+          // The list is positioned against the viewport rather than nested in the wrapper, so a click
+          // inside it must not be mistaken for an outside click.
           if (wrap && typeof wrap.contains === 'function' && wrap.contains(event.target)) return
+          if (list && typeof list.contains === 'function' && list.contains(event.target)) return
           setOpen(false)
         }
         const onKey = event => { if (event.key === 'Escape') setOpen(false) }
+        // A fixed popup does not follow its anchor, so scrolling or resizing closes it instead of
+        // leaving it stranded over the wrong card.
+        const onMove = () => setOpen(false)
         const doc = typeof document === 'undefined' ? undefined : document
         if (!doc || typeof doc.addEventListener !== 'function') return
         doc.addEventListener('mousedown', onDown)
         doc.addEventListener('keydown', onKey)
-        return () => { doc.removeEventListener('mousedown', onDown); doc.removeEventListener('keydown', onKey) }
+        window.addEventListener('scroll', onMove, true)
+        window.addEventListener('resize', onMove)
+        return () => {
+          doc.removeEventListener('mousedown', onDown)
+          doc.removeEventListener('keydown', onKey)
+          window.removeEventListener('scroll', onMove, true)
+          window.removeEventListener('resize', onMove)
+        }
       }, [open])
+      return {
+        open, setOpen, place, wrapRef, listRef,
+        listStyle: placement ? { ...S.dropList, ...placement, maxWidth: 'none' } : undefined,
+        toggle() { if (!open) place(); setOpen(!open) },
+      }
+    }
+    /**
+     * One toolbar button that owns both card-wide preferences: sort order and which of the two
+     * readings a card leads with.
+     *
+     * They were two separate controls — an icon button and a segmented strip under the header — which
+     * spent a whole row on the display switch and left two places to look for `设置`. A single button
+     * with a two-section menu keeps the header to one row of icons and says plainly that these are
+     * both settings.
+     */
+    function SettingsMenu({ showUsed, sort, showSort, disabled = false, onShowUsed, onSort }) {
+      const { open, setOpen, wrapRef, listRef, toggle, listStyle } = usePopup('right')
+      const sortLabel = (SORT_LABELS[sort] ?? SORT_LABELS.default)
+      // The trigger is an icon, so the tooltip is the only place that can state the current values.
+      const summary = `设置：${showUsed ? '显示用量' : '显示剩余量'}${showSort ? ` · ${sortLabel}` : ''}`
+      const close = () => setOpen(false)
+      const row = (label, active, onClick, key) => h('button', {
+        key, type: 'button', role: 'menuitemradio', 'aria-checked': active, 'aria-label': label,
+        style: S.dropdownItem, onClick,
+        // Pointer and keyboard both take the host's interactive fill; the browser ring would double it.
+        onMouseEnter: event => { event.currentTarget.style.background = C.subtle },
+        onMouseLeave: event => { event.currentTarget.style.background = 'transparent' },
+        onFocus: event => { event.currentTarget.style.background = C.subtle },
+        onBlur: event => { event.currentTarget.style.background = 'transparent' },
+      },
+        h('span', { style: { ...S.dropdownText, flex: '1 1 auto' } }, label),
+        active && h('span', { style: S.menuTick, 'aria-hidden': 'true' }, h(Icon, { name: 'check', size: 11 })))
+      const list = listStyle || { ...S.dropdownList, left: 'auto', right: 0 }
+      return h('div', { ref: wrapRef, style: { ...S.dropdownWrap, flex: '0 0 auto', maxWidth: 'none' }, title: summary },
+        h('button', {
+          type: 'button',
+          style: { ...S.dropdownTrigger, width: 26, minWidth: 26, minHeight: 26, padding: 0, justifyContent: 'center', fontSize: 12 },
+          'aria-haspopup': 'menu', 'aria-expanded': open, 'aria-label': '显示与排序设置', title: summary, disabled,
+          onClick: () => { if (!disabled) toggle() },
+          ...hoverFor(S.dropdownTrigger.background, disabled),
+          onFocus: event => { if (!disabled) event.currentTarget.style.borderColor = 'var(--dsw-alias-state-business-primary, #2f6feb)' },
+          onBlur: event => { event.currentTarget.style.borderColor = C.border2 },
+        }, h('span', { style: { ...S.caret, color: 'inherit' }, 'aria-hidden': 'true' }, h(Icon, { name: 'settings', size: 16 }))),
+        open && h('div', { ref: listRef, role: 'menu', 'aria-label': '显示与排序设置', style: list },
+          showSort && h('div', { style: S.menuSection, key: 'sec-sort' }, '排序方式'),
+          showSort && Object.keys(SORT_LABELS).map(value => row(SORT_LABELS[value], sort === value, () => {
+            onSort(value)
+            close()
+          }, `sort-${value}`)),
+          h('div', { style: S.menuSection, key: 'sec-view' }, '卡片显示'),
+          ...['remaining', 'used'].map(mode => row(mode === 'used' ? '显示用量' : '显示剩余量',
+            (mode === 'used') === showUsed,
+            () => {
+              onShowUsed(mode === 'used')
+              close()
+            },
+            `view-${mode}`))))
+    }
+    function Dropdown({ label, value, options, onChange, disabled = false, title, placeholder, compact = false, align = 'left', iconOnly = false, icon = 'down' }) {
+      const { open, setOpen, listStyle, wrapRef, listRef, toggle } = usePopup(align)
       const current = options.find(option => option.value === value)
       const text = current ? current.label : (placeholder ?? '请选择')
       const trigger = disabled ? S.dropdownTriggerLocked : S.dropdownTrigger
       const wrap = iconOnly
         ? { ...S.dropdownWrap, flex: '0 0 auto', maxWidth: 'none' }
         : compact ? { ...S.dropdownWrap, flex: '0 0 auto', maxWidth: 120 } : S.dropdownWrap
-      const list = align === 'right' ? { ...S.dropdownList, left: 'auto', right: 0 } : S.dropdownList
+      // Measured coordinates win; the anchored variant stays as the no-DOM fallback.
+      const list = listStyle
+        || (align === 'right' ? { ...S.dropdownList, left: 'auto', right: 0 } : S.dropdownList)
       const choose = option => { onChange({ target: { value: option.value } }); setOpen(false) }
       // An icon-only trigger has no visible label, so its tooltip carries the current choice and the
       // chosen row is ticked — otherwise nothing on screen would say which order is active.
@@ -584,7 +771,8 @@ window.__ModuleLoader__.load({
             ? { ...trigger, width: 26, minWidth: 26, minHeight: 26, padding: 0, justifyContent: 'center', fontSize: 12 }
             : compact ? { ...trigger, width: 'auto', minHeight: 26, padding: '0 4px 0 8px', fontSize: 11, lineHeight: '18px' } : trigger,
           'aria-haspopup': 'listbox', 'aria-expanded': open, 'aria-label': label, title: triggerTitle, disabled,
-          onClick: () => { if (!disabled) setOpen(!open) },
+          onClick: () => { if (!disabled) toggle() },
+          ...hoverFor(trigger.background, disabled),
           // The host's Input tints its border to the business colour on focus; do the same by hand.
           onFocus: event => { if (!disabled) event.currentTarget.style.borderColor = 'var(--dsw-alias-state-business-primary, #2f6feb)' },
           onBlur: event => { event.currentTarget.style.borderColor = C.border2 },
@@ -593,7 +781,7 @@ window.__ModuleLoader__.load({
             ? h('span', { style: { ...S.caret, color: 'inherit' }, 'aria-hidden': 'true' }, h(Icon, { name: icon, size: 14 }))
             : h('span', { style: compact ? { ...S.dropdownText, maxWidth: 92 } : S.dropdownText }, text),
           !iconOnly && h('span', { style: S.caret, 'aria-hidden': 'true' }, h(Icon, { name: 'down', size: 12 }))),
-        open && h('div', { role: 'listbox', 'aria-label': label, style: list },
+        open && h('div', { ref: listRef, role: 'listbox', 'aria-label': label, style: list },
           options.map(option => h('button', {
             key: option.value, type: 'button', role: 'option', 'aria-selected': option.value === value,
             style: S.dropdownItem, onClick: () => choose(option),
@@ -631,7 +819,7 @@ window.__ModuleLoader__.load({
         // selected segment it was painted with the inverted text colour — invisible on the light pill.
         h('span', null, label))
     }
-    function AccountCard({ account, snapshot, busy, onRefresh, onEdit, folded, onFold }) {
+    function AccountCard({ account, snapshot, busy, onRefresh, onEdit, folded, onFold, showUsed = false }) {
       const [expanded, setExpanded] = useState(false)
       const running = busy && snapshot?.status !== 'ok' && snapshot?.status !== 'error'
       // A window with no figure at all carries no information, and a pool made only of those would
@@ -641,10 +829,10 @@ window.__ModuleLoader__.load({
         .filter(pool => pool.windows.length > 0)
       const hasDetails = pools.some(pool => detailRows(pool).length > 0)
       const tone = snapshot?.error ? C.danger : snapshot?.status === 'ok' ? C.live : running ? C.warn : C.idle
-      const stateText = snapshot?.error ? '查询失败' : snapshot?.status === 'ok' ? '已更新' : running ? '查询中' : '尚未查询'
-      const origin = { plugin: '本插件凭据', dsh: 'DSH 账号凭据', local: '本机登录态' }[account.credentialSource] || '未配置凭据'
-      const subtitle = [providerNames[account.provider], account.options?.region ? (account.options.region === 'cn' ? '国内' : '国际') : null, origin, stateText]
-        .filter(Boolean).join(' · ')
+      // No subtitle line. Everything it used to say is already on the card: the title is the account
+      // name, the badge beside it is the plan, the status dot carries the tone, a running query spins
+      // the refresh button, and a failure prints its own message in the body. Restating the provider
+      // and region only spent a line of a narrow dock on text the reader can already see.
       // Folded cards keep one line of signal: the tightest window across every pool.
       const tightest = pools
         .flatMap(pool => pool.windows.map(window => ({ window, pool })))
@@ -656,49 +844,45 @@ window.__ModuleLoader__.load({
             h('div', { style: S.nameRow },
               h('span', { style: { ...S.dot, background: tone } }),
               h('span', { style: S.name }, account.title),
-              h('span', { style: S.badge }, snapshot?.plan || providerNames[account.provider])),
-            h('div', { style: S.plan }, subtitle)),
-          h('div', { style: S.inline },
+              h('span', { style: S.badge }, snapshot?.plan || providerNames[account.provider]))),
+          h('div', { style: S.headTools },
+            // The fetch time and refresh live in this row. They used to own a line under a `用量`
+            // heading, which spent a whole card row on a word the figures below already imply.
+            // The timestamp shrinks first (see S.headTime), so the buttons always stay on the row.
+            !folded && h('span', { style: S.headTime, title: '最近一次获取用量的时间' },
+              snapshot?.fetchedAt ? formatTime(snapshot.fetchedAt) : '尚未获取'),
+            // `enabled` only governs automatic polling; a manual refresh has to stay available, or
+            // the account can never be inspected without switching the timer back on first.
+            !folded && Button({ label: `刷新${account.title}`, compact: true, iconOnly: true, disabled: busy, onClick: () => onRefresh(account.id) },
+              h(RefreshIcon, { spinning: busy, label: `${account.title} 正在刷新` })),
+            Button({ label: `编辑${account.title}`, compact: true, iconOnly: true, onClick: () => onEdit(account) }, h(Icon, { name: 'edit' })),
+            // Fold sits last so the chevron is always in the same place down the card column.
             Button({
               label: folded ? `展开${account.title}` : `折叠${account.title}`,
               compact: true, iconOnly: true, onClick: () => onFold(account.id),
-            }, h(Icon, { name: folded ? 'right' : 'down' })),
-            Button({ label: `编辑${account.title}`, compact: true, iconOnly: true, onClick: () => onEdit(account) }, h(Icon, { name: 'edit' })))),
+            }, h(Icon, { name: folded ? 'right' : 'down' })))),
         folded && h('div', { style: S.foldSummary },
           tightest
             ? [
-              h('span', { style: S.metaInline }, `${tightest.pool.label} · ${tightest.window.label} 剩余`),
-              h('span', { style: { ...S.foldValue, color: fillFor(tightest.window.remainingPercent) } }, `${Math.round(tightest.window.remainingPercent)}%`),
+              // The folded line follows the same switch as the rows below it, otherwise collapsing a
+              // card would silently change which of the two readings the user is looking at.
+              h('span', { style: S.metaInline }, `${tightest.pool.label} · ${tightest.window.label} ${showUsed ? '已用' : '剩余'}`),
+              h('span', { style: { ...S.foldValue, color: fillFor(tightest.window.remainingPercent) } }, `${Math.round(shownPercent(tightest.window, showUsed))}%`),
             ]
             : h('span', { style: S.metaInline }, snapshot?.error ? '查询失败' : '暂无余量数据'),
           snapshot?.error && h('span', { style: { ...S.metaInline, color: C.danger } }, snapshot.error.message)),
-        // The fetch time sits beside the section title, not on a row of its own: a docked card is
-        // narrow, and a lone timestamp line spent a whole row on a dozen characters. The lead group
-        // may wrap internally, so the refresh button is never pushed out of the card.
-        !folded && h('div', { style: S.secHead },
-          h('div', { style: S.secLead },
-            h('span', { style: S.secTitle }, '用量'),
-            // The trail group takes the row's remaining space with `margin-left: auto`, so the time
-            // sits flush against the refresh button rather than beside the title.
-            h('div', { style: S.secTrail },
-              !account.enabled && h('span', { style: { ...S.metaInline, color: C.warn } }, '已停用自动查询'),
-              h('span', { style: S.metaInline, title: '最近一次获取用量的时间' },
-                snapshot?.fetchedAt ? `获取时间 ${formatTime(snapshot.fetchedAt)}` : '尚未获取'))),
-          Button({ label: `刷新${account.title}`, compact: true, iconOnly: true, disabled: busy || !account.enabled, onClick: () => onRefresh(account.id) },
-            h(RefreshIcon, { spinning: busy, label: `${account.title} 正在刷新` }))),
         !folded && snapshot?.stale && h('div', { style: S.stale }, `上次成功 ${formatTime(snapshot.lastSuccessAt)}，以下为过期数据`),
         !folded && pools.map(pool => h('section', { style: S.pool, key: pool.id },
           pools.length > 1 && h('div', { style: S.poolLabel }, pool.label),
-          pool.windows.map((item, index) => h(WindowRow, { item, key: item.id || `w${index}` })),
+          pool.windows.map((item, index) => h(WindowRow, { item, showUsed, key: item.id || `w${index}` })),
           expanded && h(DetailTable, { pool }))),
         !folded && !pools.length && !snapshot?.error && h('div', { style: S.meta },
           snapshot?.status === 'ok' ? '这次查询没有返回可显示的余量数据' : '尚未获取余量'),
         snapshot?.error && h('div', { style: S.error, role: 'alert' },
           h('div', null, snapshot.error.message),
           h('div', { style: { ...S.help, marginTop: 2 } }, adviceFor(snapshot.error, snapshot.error.message))),
-        // The footer only earns its separator when there is something to reveal or to flag.
-        !folded && (hasDetails || !account.enabled) && h('div', { style: S.foot },
-          h('span', { style: S.metaInline }, account.enabled ? '' : '已停用自动查询'),
+        // The footer only earns its separator when there is a detail table to reveal.
+        !folded && hasDetails && h('div', { style: S.foot },
           hasDetails && h('div', { style: S.inline },
             Button({ label: expanded ? '收起明细' : '查看明细', compact: true, onClick: () => setExpanded(!expanded) }, expanded ? '收起' : '明细'))),
       )
@@ -1060,7 +1244,11 @@ window.__ModuleLoader__.load({
       const refresh = async accountId => {
         setBusy(value => ({ ...value, [accountId || 'all']: true }))
         try {
-          const result = await timeout(api.refresh({ accountId }), '刷新额度')
+          // `jsonSafe` matters here too: called with no id this builds `{ accountId: undefined }`, and
+          // the gateway's boundary check rejects `undefined` outright — it is not the codec that fails.
+          // Every other call site already goes through it; this one was missed because the field is
+          // optional in the schema, which is exactly the shape that slips past a schema review.
+          const result = await timeout(api.refresh(jsonSafe({ accountId })), '刷新额度')
           setData(value => value ? { ...value, snapshots: [...value.snapshots.filter(item => !result.snapshots.some(row => row.accountId === item.accountId)), ...result.snapshots] } : value)
         } catch (failure) { setError(`刷新失败：${failure?.message || failure}`) } finally { setBusy(value => ({ ...value, [accountId || 'all']: false })) }
       }
@@ -1124,6 +1312,25 @@ window.__ModuleLoader__.load({
           return result?.[provider] || { configured: false, hint: '未检测到登录态' }
         } catch (failure) { return { configured: false, error: String(failure?.message || failure) } }
       }
+      // The display switch writes the plugin-wide config row. That write reloads the plugin, so read
+      // the config back afterwards rather than trusting local state to stay in sync with the host.
+      const saveShowUsed = async next => {
+        setBusy(value => ({ ...value, settings: true })); setError('')
+        try {
+          const result = await timeout(api.saveSettings({ showUsed: next }), '保存设置')
+          if (!result?.ok) { setError(result?.message || '设置保存失败'); return }
+          setData(value => (value ? { ...value, showUsed: result.showUsed === true } : value))
+          await load(true)
+        } catch (failure) {
+          // Route the failure through the same advice table as every other call: a plugin update that
+          // added this method leaves the host holding the previous manifest, and a bare "HTTP 404"
+          // reads like a broken plugin rather than "restart DSH".
+          const message = failure?.message || String(failure)
+          setError('设置保存失败：' + message + (staleHostHint(message) ? `\n${staleHostHint(message)}` : ''))
+        } finally {
+          setBusy(value => ({ ...value, settings: false }))
+        }
+      }
       const mutate = async (method, request) => {
         setBusy(value => ({ ...value, form: true })); setError('')
         try {
@@ -1155,6 +1362,9 @@ window.__ModuleLoader__.load({
       const accounts = data?.accounts || []
       const snapshots = Object.fromEntries((data?.snapshots || []).map(item => [item.accountId, item]))
       const discovered = (data?.discovered || []).filter(item => !item.imported)
+      // Plugin-wide display preference, stored with the accounts and read back on every list. Defaults
+      // to the remaining share, which is what every earlier version showed.
+      const showUsed = data?.showUsed === true
       const providerKeys = [...new Set(accounts.map(account => account.provider))]
       // A stale filter must not hide every account: fall back to "all" once its provider is gone.
       const effectiveTab = tab === 'all' || providerKeys.includes(tab) ? tab : 'all'
@@ -1204,20 +1414,19 @@ window.__ModuleLoader__.load({
               Button({ label: '向右滚动订阅筛选', iconOnly: true, compact: true, onClick: () => scrollTabs(1) },
                 h(Icon, { name: 'right', size: 12 })))),
           h('div', { style: S.headerTools },
-            accounts.length > 1 && h(Dropdown, {
-              key: 'sort', iconOnly: true, icon: 'sort', align: 'right',
-              label: '排序方式', title: '排序方式', value: sort,
-              onChange: event => setSort(event.target.value),
-              options: [
-                { value: 'default', label: '默认顺序' },
-                { value: 'low', label: '剩余最少优先' },
-                { value: 'high', label: '剩余最多优先' },
-                { value: 'name', label: '按名称' },
-              ],
+            // One button owns both card-wide preferences; the sort half only appears when there is
+            // more than one card to order, but the display switch always applies.
+            accounts.length > 0 && h(SettingsMenu, {
+              key: 'settings', showUsed, sort, showSort: accounts.length > 1,
+              onShowUsed: next => { if (next !== showUsed) void saveShowUsed(next) },
+              onSort: next => setSort(next),
             }),
             accounts.length > 0 && Button({ label: allFolded ? '全部展开' : '全部折叠', iconOnly: true, compact: true, onClick: toggleAllFolded },
               h(Icon, { name: allFolded ? 'unfold' : 'fold', size: 14 })),
-            Button({ label: '添加订阅', primary: view !== 'form', iconOnly: true, compact: true, disabled: busy.form || view === 'form', onClick: openAdd }, h(Icon, { name: 'plus', size: 14 })),
+            // Outline like its neighbours. A filled square was the one solid control in a row of
+            // outlined icons, which read as a different class of button rather than the primary
+            // action — and adding an account is not more "primary" than refreshing one.
+            Button({ label: '添加订阅', iconOnly: true, compact: true, disabled: busy.form || view === 'form', onClick: openAdd }, h(Icon, { name: 'plus', size: 14 })),
             accounts.length > 0 && Button({ label: '刷新全部', iconOnly: true, compact: true, disabled: busy.all || busy.form, onClick: () => refresh() },
               h(RefreshIcon, { spinning: busy.all, label: '正在刷新全部账号' })))),
         error && h('div', { style: { ...S.error, display: 'flex', justifyContent: 'space-between', gap: 8, alignItems: 'center' } },
@@ -1236,7 +1445,7 @@ window.__ModuleLoader__.load({
               h('p', { style: S.help }, '选择供应商后填入 API Key；Kimi 与火山可直接复用本机登录态。'),
               Button({ label: '添加订阅', primary: true, onClick: openAdd }, '+ 添加订阅')),
             shown.length === 0 && accounts.length > 0 && h('div', { style: S.empty }, h('p', { style: { margin: 0 } }, '该供应商下没有账号')),
-            ordered.map(account => h(AccountCard, { account, key: account.id, snapshot: snapshots[account.id], busy: busy[account.id] || busy.all, onRefresh: refresh, onEdit: openEdit, folded: Boolean(folded[account.id]), onFold: foldOne })),
+            ordered.map(account => h(AccountCard, { account, key: account.id, showUsed, snapshot: snapshots[account.id], busy: busy[account.id] || busy.all, onRefresh: refresh, onEdit: openEdit, folded: Boolean(folded[account.id]), onFold: foldOne })),
             discovered.length > 0 && h('section', { style: S.card },
               h('h2', { style: S.title }, '从 DSH 账号导入'),
               h('p', { style: S.help }, '复用 DSH 已配置的凭据引用，不复制密钥。'),

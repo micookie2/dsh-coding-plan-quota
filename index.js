@@ -10,6 +10,9 @@ export const Config = s.object({
     credentialRef: s.string(), options: s.dict(s.any()).default({}),
   })).default([]),
   refreshMinutes: s.number().min(1).max(1440).default(5),
+  // Whether cards lead with the consumed share instead of the remaining one. Global, not per account:
+  // reading a column of cards in one direction is a habit of the reader, not a property of a plan.
+  showUsed: s.boolean().default(false),
 })
 
 const PACKAGE = 'dsh-coding-plan-quota'
@@ -94,7 +97,9 @@ export class CodingPlanQuotaService extends TypertRemoteService {
     const discovered = await this.discover()
     const accounts = this.accountViews()
     this.ctx.logger.info(`[coding-plan-quota] list:done accounts=${accounts.length} discovered=${discovered.length}`)
-    return { accounts, discovered, refreshMinutes: this.config.refreshMinutes, snapshots: accounts.map(account => this.snapshots.get(account.id) ?? { accountId: account.id, status: 'idle', pools: [] }) }
+    return { accounts, discovered, refreshMinutes: this.config.refreshMinutes,
+      showUsed: this.config.showUsed === true,
+      snapshots: accounts.map(account => this.snapshots.get(account.id) ?? { accountId: account.id, status: 'idle', pools: [] }) }
   }
 
   async probe() {
@@ -109,7 +114,12 @@ export class CodingPlanQuotaService extends TypertRemoteService {
   }
 
   async refresh(request) {
-    const selected = this.config.accounts.filter(account => account.enabled !== false && (!request.accountId || request.accountId === account.id))
+    // `enabled: false` means "do not poll this account on a timer". It must not fence the manual
+    // path: the panel's 刷新 button sends an explicit id and expects it to be honoured, and a
+    // paused account still needs to be checkable (and is the one most likely to need checking).
+    // Only the scheduled sweep, which passes no id, skips disabled accounts.
+    const selected = this.config.accounts.filter(account =>
+      (request.accountId ? account.id === request.accountId : account.enabled !== false))
     const results = await Promise.all(selected.map(async account => {
       if (this.inflight.has(account.id)) return this.inflight.get(account.id)
       const task = (async () => {
@@ -146,6 +156,27 @@ export class CodingPlanQuotaService extends TypertRemoteService {
     // envelope, so a provider whose shape differs could not be diagnosed from the UI.
     return { ok: result.status === 'ok', status: result.status, plan: result.plan,
       pools: result.pools, error: result.error, fetchedAt: result.fetchedAt, debug: result.debug }
+  }
+
+  /**
+   * Persist a plugin-wide display preference.
+   *
+   * Written through the same config row as the accounts, so it survives a reload and needs no
+   * credential handling. Returns the stored value so the caller can read back what was accepted
+   * instead of assuming the write matched the request.
+   */
+  async saveSettings(request) {
+    const entry = this.entry()
+    if (!entry) return { ok: false, message: '找不到插件配置行，请重启 DSH 后重试。' }
+    // Undefined means "leave it alone": a caller that only knows about one field must not reset the
+    // others by omission.
+    const next = typeof request.showUsed === 'boolean' ? request.showUsed : this.config.showUsed === true
+    try {
+      await this.ctx.configEditor.edit(entry, current => ({ ...current, showUsed: next }))
+      return { ok: true, showUsed: next }
+    } catch (error) {
+      return { ok: false, message: `设置保存失败：${error.message}` }
+    }
   }
 
   async saveAccount(request) {

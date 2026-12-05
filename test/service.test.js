@@ -32,7 +32,7 @@ test('Remote descriptors validate in a real registry and accept exact request sh
   t.after(() => ctx.fiber.dispose())
   new TypertRegistry(ctx)
   ctx.effect(() => ctx.typert.register(TYPERT))
-  assert.equal(ctx.typert.local.list().length, 7)
+  assert.equal(ctx.typert.local.list().length, 8)
   const save = ctx.typert.local.get('codingPlanQuota/saveAccount')
   assert.doesNotThrow(() => save.input({ strict: true }).create().parse({ request: { account: { provider: 'glm', title: 'GLM', options: { region: 'cn' } } } }))
   assert.throws(() => save.input({ strict: true }).create().parse({ request: { account: { provider: 'other', title: 'Other' } } }))
@@ -233,7 +233,7 @@ test('Every declared Remote method is implemented on the service and listed by t
   // (index.js) and the client proxy's `methods` list (client.js). A method in one but not another
   // produced "api.testAccount is not a function" and, later, an HTTP 404.
   const declared = TYPERT.invocations.map(descriptor => descriptor.method)
-  assert.deepEqual(declared.sort(), ['importAccount', 'list', 'probe', 'refresh', 'removeAccount', 'saveAccount', 'testAccount'])
+  assert.deepEqual(declared.sort(), ['importAccount', 'list', 'probe', 'refresh', 'removeAccount', 'saveAccount', 'saveSettings', 'testAccount'])
   for (const method of declared) {
     assert.equal(typeof CodingPlanQuotaService.prototype[method], 'function', `${method} is implemented by the service`)
   }
@@ -261,4 +261,67 @@ test('The requests the form actually sends pass the host wire schema', () => {
   const test_ = strictCodec('testAccount')
   const probe = { account: { id: 'b7b145f295ce43f7', provider: 'glm', title: '智谱', options: { region: 'cn' } }, secret: 'sk-x' }
   assert.deepEqual(test_.parse(probe), probe, 'the test-fetch request passes')
+})
+
+test('A disabled account is skipped by the scheduled sweep but still refreshable by id', async t => {
+  // Reported: turning off 自动查询 also greyed out the card's 刷新 button, so a paused account could
+  // not be checked at all. `enabled: false` means "do not poll on a timer", not "not queryable" —
+  // the scheduled sweep passes no id and skips it; an explicit id must be honoured either way.
+  const { ctx, service } = setup()
+  t.after(() => ctx.fiber.dispose())
+  service.config.accounts = [
+    { id: 'paused', provider: 'glm', title: 'Paused', enabled: false, options: {} },
+    { id: 'active', provider: 'glm', title: 'Active', enabled: true, options: {} },
+  ]
+
+  const sweep = await service.refresh({})
+  assert.deepEqual(sweep.snapshots.map(row => row.accountId), ['active'],
+    'the untargeted sweep leaves the paused account alone')
+
+  const one = await service.refresh({ accountId: 'paused' })
+  assert.equal(one.snapshots.length, 1, 'an explicit id is honoured')
+  assert.equal(one.snapshots[0].accountId, 'paused', 'and it is the paused account that was queried')
+  // It reached the provider layer (and failed only on the missing credential), not a silent skip.
+  assert.equal(one.snapshots[0].error.code, 'missing-credential', 'the query actually ran')
+})
+
+test('The global display switch is persisted and defaults to the remaining share', async t => {
+  // Global, not per account: reading a column of cards in one direction is the reader's habit, so it
+  // lives with the plugin config and applies to every subscription at once.
+  const { ctx, service, edits } = setup()
+  t.after(() => ctx.fiber.dispose())
+
+  assert.equal((await service.list()).showUsed, false, 'the default is the remaining share')
+
+  const on = await service.saveSettings({ showUsed: true })
+  assert.equal(on.ok, true, 'the write is accepted')
+  assert.equal(on.showUsed, true, 'and the accepted value is returned')
+  assert.equal(edits.at(-1).showUsed, true, 'the config row was written, not just local state')
+
+  const off = await service.saveSettings({ showUsed: false })
+  assert.equal(off.showUsed, false, 'it flips back')
+  assert.equal(edits.at(-1).showUsed, false, 'and that write landed too')
+
+  // A config write reloads the plugin, so `list()` reads the value back off the config object on the
+  // next mount. Simulate that reload here: without this assertion the switch could be persisted and
+  // never read back, which looks exactly like a switch that does nothing.
+  service.config.showUsed = true
+  assert.equal((await service.list()).showUsed, true, 'list() reports the stored preference')
+  service.config.showUsed = false
+  assert.equal((await service.list()).showUsed, false, 'and follows it back')
+
+  // An omitted field must not reset the preference: a caller that knows only about another setting
+  // would otherwise silently turn this one off.
+  const untouched = await service.saveSettings({})
+  assert.equal(untouched.showUsed, false, 'an absent field keeps the stored value')
+})
+
+test('The client wire codec accepts the display switch and rejects a non-boolean', () => {
+  const codec = TYPERT.invocations
+    .find(descriptor => descriptor.method === 'saveSettings')
+    .parameters.find(parameter => parameter.name === 'request').strictCodec.create()
+  assert.doesNotThrow(() => codec.parse({ showUsed: true }), 'a boolean is accepted')
+  assert.doesNotThrow(() => codec.parse({}), 'so is an absent field')
+  assert.throws(() => codec.parse({ showUsed: 'yes' }), 'a string is refused')
+  assert.throws(() => codec.parse({ showUsed: true, extra: 1 }), 'and the object stays strict')
 })

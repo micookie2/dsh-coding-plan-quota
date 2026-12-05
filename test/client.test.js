@@ -110,11 +110,11 @@ test('Client mounts the namespace in an inject scope and registers the quota UI 
   const app = boot()
   await app.api.apply(app.ctx)
   const descriptors = app.descriptors()
-  assert.equal(descriptors.length, 7)
+  assert.equal(descriptors.length, 8)
   // Every method the panel calls must be mounted, or the proxy hands the UI `undefined` and the
   // user meets a bare "api.x is not a function".
   const mounted = descriptors.map(descriptor => descriptor.method ?? descriptor.name).join(',')
-  for (const name of ['list', 'refresh', 'saveAccount', 'removeAccount', 'importAccount', 'probe', 'testAccount']) {
+  for (const name of ['list', 'refresh', 'saveAccount', 'removeAccount', 'importAccount', 'probe', 'testAccount', 'saveSettings']) {
     assert.ok(mounted.includes(name), `the ${name} method is mounted`)
   }
   for (const descriptor of descriptors) {
@@ -828,15 +828,16 @@ test('Sorting reorders cards by the tightest remaining window', async () => {
   app.render(host)
   assert.deepEqual(cardOrder(app.els), ['GLM', 'MiniMax'], 'the configured order is the default')
 
-  assert.ok(dropdownTriggers(app.els).some(element => element.props['aria-label'] === '排序方式'), 'the toolbar offers a sort control')
+  assert.ok(app.els.some(element => element.type === 'button' && element.props['aria-label'] === '显示与排序设置'),
+    'the toolbar offers the merged settings control')
 
-  pickOption(app, host, '排序方式', '剩余最少优先')
+  pickInSettings(app, host, '剩余最少优先')
   assert.deepEqual(cardOrder(app.els), ['MiniMax', 'GLM'], 'least remaining first')
 
-  pickOption(app, host, '排序方式', '剩余最多优先')
+  pickInSettings(app, host, '剩余最多优先')
   assert.deepEqual(cardOrder(app.els), ['GLM', 'MiniMax'], 'most remaining first')
 
-  pickOption(app, host, '排序方式', '按名称')
+  pickInSettings(app, host, '按名称')
   assert.deepEqual(cardOrder(app.els), ['GLM', 'MiniMax'], 'alphabetical')
 
   // Choosing is a button plus a list now, so no native control is left in the panel.
@@ -868,11 +869,11 @@ test('A card folds to one line and the toolbar folds every card at once', async 
         : typeof node === 'object' ? textOf(node.children) : '')
   const button = (els, label) => els.find(element => element.type === 'button' && element.props['aria-label'] === label)
 
-  // Each expanded card carries a "获取时间" line; a folded one does not. Counting it is a reliable
-  // way to tell folded cards from expanded ones, since the folded summary repeats a window label.
+  // An expanded card shows its fetch timestamp; a folded one does not. Counting timestamps tells the
+  // two states apart reliably, because the folded summary repeats a window label instead.
   // `els` records every element including children, so walk from the outermost one only.
   const panelText = els => textOf(els[els.length - 1])
-  const expandedCount = els => (panelText(els).match(/获取时间/g) || []).length
+  const expandedCount = els => (panelText(els).match(/\d{4}\/\d{2}\/\d{2} \d{2}:\d{2}:\d{2}/g) || []).length
 
   const app = statefulBoot(seeded)
   await app.mount()
@@ -943,6 +944,30 @@ const flatText = node => (node === null || node === undefined ? ''
 /** A dropdown's trigger, and the option rows that exist only while it is open. */
 const dropdownTriggers = els => els.filter(element => element.type === 'button' && element.props['aria-haspopup'] === 'listbox')
 const dropdownOptions = els => els.filter(element => element.type === 'button' && element.props.role === 'option')
+
+/**
+ * Open the merged settings menu and choose one of its rows.
+ *
+ * Sort order and the remaining/used reading now share one button with a two-section menu, so a test
+ * that wants either of them goes through `显示与排序设置` and then the row's own label.
+ */
+function pickInSettings(app, host, optionLabel) {
+  app.render(host)
+  const trigger = app.els.find(element => element.type === 'button' && element.props['aria-label'] === '显示与排序设置')
+  if (!trigger) throw new Error('no settings button in the toolbar')
+  if (trigger.props.disabled) return 'disabled'
+  trigger.props.onClick()
+  app.render(host)
+  const option = app.els.find(element => element.type === 'button'
+    && element.props.role === 'menuitemradio' && element.props['aria-label'] === optionLabel)
+  if (!option) {
+    const offered = app.els.filter(element => element.props.role === 'menuitemradio').map(element => element.props['aria-label'])
+    throw new Error(`no row ${optionLabel} in the settings menu; offered: ${offered.join(' / ')}`)
+  }
+  option.props.onClick()
+  app.render(host)
+  return 'chosen'
+}
 
 /** Open a dropdown, click one option by its visible text, and re-render around both steps. */
 function pickOption(app, host, label, optionLabel) {
@@ -1198,7 +1223,7 @@ test('Walking every reachable panel state never throws', async () => {
   // A. Accounts view
   for (const pill of ['智谱 GLM 1', 'Kimi Code 1', 'MiniMax 1', '火山方舟 1', '全部 4']) await step(`pill ${pill}`, () => click(pill))
   for (const mode of ['剩余最少优先', '剩余最多优先', '按名称', '默认顺序']) {
-    await step(`sort ${mode}`, () => { pickOption(app, host, '排序方式', mode) })
+    await step(`sort ${mode}`, () => { pickInSettings(app, host, mode) })
   }
   for (const label of ['全部折叠', '全部展开', '折叠Kimi', '展开Kimi']) await step(label, () => click(label))
   await step('refresh 智谱', () => click('刷新智谱'))
@@ -1263,7 +1288,10 @@ test('Walking every reachable panel state never throws', async () => {
   assert.ok(steps.length >= 90, `the walk is thorough, got ${steps.length} steps`)
 })
 
-test('The fetch time sits flush against the refresh button on the section row', async () => {
+test('The fetch time and refresh share the card-head row with fold and edit', async () => {
+  // The card used to spend a whole row on `用量  <time>  <refresh>`. The heading said nothing the
+  // figures below do not, and the row cost every card a line of a narrow dock, so both controls moved
+  // up beside fold/edit and the heading went away.
   const seeded = {
     accounts: [{ id: 'g', provider: 'glm', title: 'GLM', enabled: true, options: { region: 'cn' }, credentialRef: 'CODING_PLAN_QUOTA_G', credentialSource: 'plugin' }],
     discovered: [], refreshMinutes: 5,
@@ -1273,7 +1301,6 @@ test('The fetch time sits flush against the refresh button on the section row', 
   const app = statefulBoot(seeded)
   await app.mount()
   app.render(host)
-  const root = app.els[app.els.length - 1]
 
   // Map every element to its parent; text nodes are plain strings inside `children`.
   const parentOf = new Map()
@@ -1283,20 +1310,34 @@ test('The fetch time sits flush against the refresh button on the section row', 
     parentOf.set(node, parent)
     visit(node.children, node)
   }
-  visit(root, null)
-  const holdsTime = [...parentOf.keys()].find(element => (element.children || []).some(child => typeof child === 'string' && child.startsWith('获取时间')))
+  for (const element of app.els) visit(element, null)
+
+  const isTime = element => (element.children || []).some(child => typeof child === 'string' && /^\d{4}\/\d{2}\/\d{2}/.test(child))
+  const time = app.els.find(isTime)
   const refresh = app.els.find(element => element.type === 'button' && element.props['aria-label'] === '刷新GLM')
-  assert.ok(holdsTime, 'the expanded card shows its fetch time')
-  assert.ok(refresh, 'the expanded card shows its refresh button')
+  const fold = app.els.find(element => element.type === 'button' && element.props['aria-label'] === '折叠GLM')
+  const edit = app.els.find(element => element.type === 'button' && element.props['aria-label'] === '编辑GLM')
+  assert.ok(time, 'the expanded card shows its fetch time')
+   assert.ok(refresh, 'the expanded card shows its refresh button')
+  assert.ok(fold && edit, 'and the fold/edit controls are still there')
+
+  // One row holds all four, in visual order: time, refresh, fold, edit.
   const row = parentOf.get(refresh)
-  assert.equal((row.children || []).filter(child => child && typeof child === 'object').length, 2, 'the row holds the lead group and the button')
-  // The time lives inside the row's lead group, in a trail group pushed to the row's end.
-  const ancestors = []
-  for (let node = holdsTime; node; node = parentOf.get(node)) ancestors.push(node)
-  assert.ok(ancestors.includes(row), 'the time is inside the same row as the refresh button')
-  const trail = parentOf.get(holdsTime)
-  assert.equal(trail.props.style.marginLeft, 'auto', 'the trail group absorbs the free space, so the time hugs the button')
-  assert.equal(trail.props.style.justifyContent, 'flex-end', 'and keeps its content right-aligned when it wraps')
+  assert.equal(parentOf.get(time), row, 'the time sits in the same row as the refresh button')
+  assert.equal(parentOf.get(fold), row, 'fold too')
+  assert.equal(parentOf.get(edit), row, 'and edit')
+  // `S.inline` wraps; this row must not, or the trailing buttons fall to a second line.
+  assert.equal(row.props.style.flexWrap, 'nowrap', 'the row never wraps')
+  const order = (row.children || []).filter(child => child && typeof child === 'object')
+    .map(child => child.props['aria-label'] || 'time')
+  // Fold sits last so its chevron lands in the same place on every card in the column.
+  assert.deepEqual(order, ['time', '刷新GLM', '编辑GLM', '折叠GLM'], 'in that visual order')
+
+  // The timestamp is the part that yields when the row is tight, so the buttons never leave the card.
+  // It absorbs the row's free space and gives it back under pressure, which is what keeps the
+  // four controls on one line.
+  assert.equal(time.props.style.flex, '1 1 auto', 'the time absorbs slack and shrinks under pressure')
+  assert.equal(time.props.style.textOverflow, 'ellipsis', 'and ellipsises')
 })
 
 test('A refused save names the host restart when the gateway rejects the request shape', async () => {
@@ -1586,27 +1627,27 @@ test('The header toolbar stays on one line and its controls shrink instead of wr
   // The header now holds two groups: the filter strip and the toolbar. Find the toolbar by its sort
   // control rather than by position.
   const groups = header.children.flat().filter(child => child && typeof child === 'object')
-  // The sort control is a Dropdown: its trigger sits one level below the toolbar group, so search
-  // the rendered elements by accessible name rather than by immediate children.
-  const sortTriggers = dropdownTriggers(app.els).filter(element => element.props['aria-label'] === '排序方式')
-  assert.equal(sortTriggers.length, 1, 'exactly one sort control is rendered')
+  // The settings control is a popup: its trigger sits below the toolbar group, so search the rendered
+  // elements by accessible name rather than by immediate children.
+  const settingsTriggers = app.els.filter(element => element.type === 'button' && element.props['aria-label'] === '显示与排序设置')
+  assert.equal(settingsTriggers.length, 1, 'exactly one settings control is rendered')
   const toolbar = groups.find(group => group.children?.flat().some(child => child && typeof child === 'object'
-    && (child === sortTriggers[0] || (child.children || []).flat().includes(sortTriggers[0]))))
+    && (child === settingsTriggers[0] || (child.children || []).flat().includes(settingsTriggers[0]))))
   assert.ok(toolbar, 'the toolbar is in the header')
   assert.equal(groups.length, 2, 'the header holds the filter strip and the toolbar, nothing else')
   assert.equal(toolbar.props.style.flexWrap, 'nowrap', 'the toolbar never wraps to a second row')
   assert.equal(toolbar.props.style.justifyContent, 'flex-end', 'and it stays right-aligned')
-  // The sort control is the widest item; it must be the one that gives way.
-  const sortTrigger = dropdownTriggers(app.els).find(element => element.props['aria-label'] === '排序方式')
-  assert.ok(sortTrigger, 'the sort control is in the toolbar')
-  // Icon-only now: the same 26px square as the icon buttons beside it, and no visible caption.
-  assert.equal(sortTrigger.props.style.width, 26, 'the sort trigger is a 26px square')
-  assert.equal(sortTrigger.props.style.minHeight, 26, 'and matches the icon buttons beside it')
-  assert.equal(sortTrigger.props.style.justifyContent, 'center', 'with the glyph centred')
-  const sortCaption = (sortTrigger.children || []).flat().find(child => child && typeof child === 'object' && child.props?.style?.textOverflow === 'ellipsis')
-  assert.equal(sortCaption, undefined, 'and no text caption, so the row stays compact')
-  // The current choice survives in the tooltip, which is the only label an icon button has.
-  assert.match(String(sortTrigger.props.title), /默认顺序/, 'the tooltip names the active order')
+  const settingsTrigger = settingsTriggers[0]
+  assert.ok(settingsTrigger, 'the settings control is in the toolbar')
+  // Icon-only: the same 26px square as the icon buttons beside it, and no visible caption.
+  assert.equal(settingsTrigger.props.style.width, 26, 'the settings trigger is a 26px square')
+  assert.equal(settingsTrigger.props.style.minHeight, 26, 'and matches the icon buttons beside it')
+  assert.equal(settingsTrigger.props.style.justifyContent, 'center', 'with the glyph centred')
+  const settingsCaption = (settingsTrigger.children || []).flat().find(child => child && typeof child === 'object' && child.props?.style?.textOverflow === 'ellipsis')
+  assert.equal(settingsCaption, undefined, 'and no text caption, so the row stays compact')
+  // With an icon-only trigger the tooltip is the only place that states the current values.
+  assert.match(String(settingsTrigger.props.title), /显示剩余量/, 'the tooltip names the active reading')
+  assert.match(String(settingsTrigger.props.title), /默认顺序/, 'and the active order')
 
   // Every icon button in the toolbar is the compact size, so the row fits without wrapping. The sort
   // trigger is a dropdown, not an action button, so it is excluded here.
@@ -1815,4 +1856,249 @@ test('The header row cannot be crushed by the card list', async () => {
   assert.equal(header.props.style.flexShrink, 0, 'the header refuses to shrink in the column layout')
   assert.equal(header.props.style.overflow, undefined,
     'and it must not clip: any non-visible overflow drops its automatic minimum height to 0')
+})
+
+test('Disabling automatic polling does not grey out the manual refresh button', async () => {
+  // Reported bug: with 自动查询 off, the card's 刷新 button was disabled, so the account could not be
+  // queried at all. The flag governs the timer only — the timer effect already filters on it.
+  const seeded = {
+    accounts: [
+      { id: 'paused', provider: 'glm', title: 'Paused', enabled: false, options: { region: 'cn' }, credentialRef: 'R_P', credentialSource: 'plugin', refreshMinutes: 5 },
+    ],
+    discovered: [], refreshMinutes: 5, snapshots: [],
+  }
+  const app = statefulBoot(seeded)
+  await app.mount()
+  app.render({ list: async () => seeded, refresh: async () => ({ snapshots: [] }) })
+
+  const refreshButton = app.els.find(element => element.type === 'button' && element.props['aria-label'] === '刷新Paused')
+  assert.ok(refreshButton, 'the card still offers a refresh control')
+  assert.equal(refreshButton.props.disabled, false, 'and it stays clickable while polling is off')
+  // No "paused" caption either: the flag only governs the timer, and labelling the card made a
+  // routine preference look like a fault. The state stays visible in the form that owns it.
+  assert.doesNotMatch(flatText(app.els), /已停用自动查询/, 'the card does not caption the paused state')
+})
+
+test('The display switch flips every figure between remaining and used', async () => {
+  const makeSnapshot = () => ({
+    accountId: 'g', status: 'ok', plan: 'GLM Coding Plan',
+    pools: [{ id: 'coding', label: 'Coding Plan', windows: [
+      { id: 'session', label: '5 小时', remainingPercent: 25, used: 750, total: 1000, unit: '次', resetAt: '2026-12-05T18:00:00Z' },
+    ] }],
+    fetchedAt: '2026-12-05T12:00:00Z',
+  })
+  const account = { id: 'g', provider: 'glm', title: 'GLM', enabled: true, options: { region: 'cn' }, credentialRef: 'R_G', credentialSource: 'plugin' }
+
+  // Remaining (the default): the row leads with what is left and the bar draws that share.
+  const remaining = statefulBoot({ accounts: [account], discovered: [], refreshMinutes: 5, snapshots: [makeSnapshot()] })
+  await remaining.mount()
+  const host = seeded => ({ list: async () => seeded, refresh: async () => ({ snapshots: [] }), saveSettings: async () => ({ ok: true }) })
+  remaining.render(host({ accounts: [account], discovered: [], refreshMinutes: 5, snapshots: [makeSnapshot()] }))
+  const remainingText = flatText(remaining.els)
+  assert.match(remainingText, /剩余 25%/, 'the default card shows the remaining share')
+  const remainingBar = remaining.els.find(element => element.type === 'div' && element.props.role === 'progressbar')
+  assert.match(remainingBar.props['aria-label'], /剩余/, 'the bar is labelled as remaining')
+  assert.equal(remainingBar.props['aria-valuenow'], 25, 'and carries the remaining figure')
+
+  // Used: the same window read the other way — 75% consumed, from the same source number.
+  const used = statefulBoot({ accounts: [account], discovered: [], refreshMinutes: 5, showUsed: true, snapshots: [makeSnapshot()] })
+  await used.mount()
+  used.render(host({ accounts: [account], discovered: [], refreshMinutes: 5, showUsed: true, snapshots: [makeSnapshot()] }))
+  const usedText = flatText(used.els)
+  assert.match(usedText, /已用 75%/, 'the flipped card shows the consumed share')
+  assert.doesNotMatch(usedText, /剩余 25%/, 'and no longer leads with the remaining one')
+  const usedBar = used.els.find(element => element.type === 'div' && element.props.role === 'progressbar')
+  assert.match(usedBar.props['aria-label'], /已用/, 'the bar is relabelled')
+  assert.equal(usedBar.props['aria-valuenow'], 75, 'and carries the consumed figure')
+})
+
+test('The sort popup escapes the toolbar clipping that hid it', async () => {
+  // Reported: clicking the sort button did nothing. The list was in the DOM and 104px tall — the
+  // toolbar's `overflow: hidden` (added earlier so a squeezed header cannot paint over its
+  // neighbours) simply clipped it away. A fixed-positioned popup is measured against the viewport, so
+  // that clip no longer applies, and no portal host is needed.
+  const source = readFileSync(new URL('../client.js', import.meta.url), 'utf8')
+  assert.match(source, /dropList: \{ position: 'fixed'/, 'the measured popup is viewport-positioned')
+  assert.match(source, /getBoundingClientRect/, 'it is placed from the trigger measurement')
+  assert.match(source, /place\(\)/, 'and re-measured when it opens')
+  // Flipping above the trigger keeps the last option reachable near the bottom of the panel.
+  assert.match(source, /bottom: viewportHeight - rect\.top \+ 4/, 'it flips above when the space below is short')
+  // A fixed popup does not follow its anchor, so scrolling must dismiss it rather than strand it.
+  assert.match(source, /addEventListener\('scroll', onMove, true\)/, 'scrolling closes it')
+  assert.match(source, /addEventListener\('resize', onMove\)/, 'so does resizing')
+  // A click inside the portalled list must not read as an outside click.
+  assert.match(source, /listRef/, 'the list is tracked separately from the wrapper')
+})
+
+test('Sort order and the reading switch live in one settings menu', async () => {
+  // Reported as two separate controls — an icon button for sort and a segmented strip under the header
+  // for the remaining/used reading — which spent a whole row on the switch and left two places to
+  // look for "settings". They are one button with two labelled sections now.
+  const seeded = {
+    accounts: [
+      { id: 'g', provider: 'glm', title: 'GLM', enabled: true, options: { region: 'cn' }, credentialRef: 'R_G', credentialSource: 'plugin' },
+      { id: 'k', provider: 'kimi', title: 'Kimi', enabled: true, options: { region: 'cn' }, credentialRef: 'R_K', credentialSource: 'plugin' },
+    ],
+    discovered: [], refreshMinutes: 5, snapshots: [],
+  }
+  const app = statefulBoot(seeded)
+  await app.mount()
+  const host = { list: async () => seeded, refresh: async () => ({ snapshots: [] }), saveSettings: async () => ({ ok: true, showUsed: true }) }
+  app.render(host)
+
+  // One trigger, and it is the only settings affordance in the panel.
+  const triggers = app.els.filter(element => element.type === 'button' && element.props['aria-label'] === '显示与排序设置')
+  assert.equal(triggers.length, 1, 'exactly one settings control')
+  assert.equal(triggers[0].props['aria-haspopup'], 'menu', 'and it opens a menu, not a listbox')
+
+  // The old standalone segmented strip is gone: no pill sits outside the filter strip.
+  const strayPills = app.els.filter(element => element.type === 'button'
+    && ['显示剩余量', '显示用量'].includes(String(element.props['aria-label']))
+    && element.props['aria-pressed'] !== undefined)
+  assert.equal(strayPills.length, 0, 'the display switch is no longer a separate segmented control')
+
+  // Opening it offers both halves, each row a radio-style choice.
+  triggers[0].props.onClick()
+  app.render(host)
+  const rows = app.els.filter(element => element.type === 'button' && element.props.role === 'menuitemradio')
+  const labels = rows.map(element => element.props['aria-label'])
+  for (const label of ['默认顺序', '剩余最少优先', '剩余最多优先', '按名称', '显示剩余量', '显示用量']) {
+    assert.ok(labels.includes(label), `the menu offers ${label}`)
+  }
+  // Section headings say which half a row belongs to.
+  assert.match(flatText(app.els), /排序方式/, 'the sort section is labelled')
+  assert.match(flatText(app.els), /卡片显示/, 'and so is the display section')
+  // The active choice is marked, since the trigger shows only a glyph.
+  const activeRows = rows.filter(element => element.props['aria-checked'] === true).map(element => element.props['aria-label'])
+  assert.deepEqual(activeRows.sort(), ['显示剩余量', '默认顺序'].sort(), 'the current reading and order are ticked')
+})
+
+test('The reading switch still saves through the settings menu', async () => {
+  const seeded = {
+    accounts: [{ id: 'g', provider: 'glm', title: 'GLM', enabled: true, options: { region: 'cn' }, credentialRef: 'R_G', credentialSource: 'plugin' }],
+    discovered: [], refreshMinutes: 5, snapshots: [],
+  }
+  const app = statefulBoot(seeded)
+  await app.mount()
+  const saved = []
+  const host = {
+    list: async () => seeded,
+    refresh: async () => ({ snapshots: [] }),
+    saveSettings: async request => { saved.push(request); return { ok: true, showUsed: request.showUsed } },
+  }
+  app.render(host)
+  // A single account hides the sort half but keeps the display half — sorting one card does nothing.
+  const trigger = app.els.find(element => element.type === 'button' && element.props['aria-label'] === '显示与排序设置')
+  trigger.props.onClick()
+  app.render(host)
+  const rows = app.els.filter(element => element.type === 'button' && element.props.role === 'menuitemradio').map(element => element.props['aria-label'])
+  assert.ok(!rows.includes('默认顺序'), 'with one card the sort section is omitted')
+  assert.ok(rows.includes('显示用量'), 'but the display switch stays')
+
+  const usedRow = app.els.find(element => element.type === 'button' && element.props.role === 'menuitemradio' && element.props['aria-label'] === '显示用量')
+  await usedRow.props.onClick()
+  // Compared by fields: the payload is built inside the vm sandbox, so a strict deep-equal against
+  // this realm's object literal fails on the prototype alone.
+  assert.equal(saved.length, 1, 'choosing a row persists the preference')
+  assert.equal(saved[0].showUsed, true, 'and sends the chosen reading')
+})
+
+test('The settings button uses the product own settings glyph', async () => {
+  // Hand-drawing a cog was the wrong call: a 24px ring with radial ticks reads as a sun at 14px, and
+  // the host already ships the real thing as `dsw-icon-settings-outline-regular`. This pins the
+  // adopted geometry so a later refactor cannot quietly substitute a hand-drawn path again.
+  const source = readFileSync(new URL('../client.js', import.meta.url), 'utf8')
+  const entry = source.match(/settings: \{([\s\S]*?)\n      \},/)
+  assert.ok(entry, 'the settings glyph is declared')
+  assert.match(entry[1], /viewBox: '\.5 \.5 15 15'/, 'it keeps the product 16px artboard')
+  assert.match(entry[1], /strokeWidth: 1\b/, 'and its 1px stroke')
+  assert.equal((entry[1].match(/^ {10}'M/gm) || []).length, 2, 'it is the two-path cog (outline + bore)')
+  // The cog outline is the long one; the bore is short. Both must be present.
+  const paths = [...entry[1].matchAll(/'((?:M[^']+))'/g)].map(m => m[1])
+  assert.equal(paths.length, 2, 'two path strings')
+  assert.ok(paths.some(d => d.length > 1000), 'the tooth outline is carried over intact')
+  assert.ok(paths.some(d => d.length < 400), 'and the centre bore')
+  // The menu trigger points at it, and no hand-drawn gear is left behind.
+  assert.match(source, /name: 'settings', size: 16/, 'the menu trigger renders it')
+  assert.doesNotMatch(source, /name: 'gear'/, 'the hand-drawn stand-in is gone')
+})
+
+test('Every toolbar control answers the pointer, the settings button included', async () => {
+  // Reported: the other buttons had a hover response but the settings button did not. It is a bare
+  // <button> (Button owns a caption layout it does not need), so it never received the interactive
+  // fill. A clickable control that stays inert under the pointer reads as disabled.
+  const seeded = {
+    accounts: [{ id: 'g', provider: 'glm', title: 'GLM', enabled: true, options: { region: 'cn' }, credentialRef: 'R_G', credentialSource: 'plugin' }],
+    discovered: [], refreshMinutes: 5, snapshots: [],
+  }
+  const app = statefulBoot(seeded)
+  await app.mount()
+  app.render({ list: async () => seeded, refresh: async () => ({ snapshots: [] }) })
+
+  const trigger = app.els.find(element => element.type === 'button' && element.props['aria-label'] === '显示与排序设置')
+  assert.ok(trigger, 'the settings trigger is rendered')
+  assert.equal(typeof trigger.props.onMouseEnter, 'function', 'it has a hover handler')
+  assert.equal(typeof trigger.props.onMouseLeave, 'function', 'and a leave handler')
+
+  // Compare against the resting fill the component itself declared, rather than re-parsing the style
+  // table: that object contains a template literal whose `${...}` braces defeat a simple regex.
+  const resting = trigger.props.style.background
+  const style = { background: resting, borderColor: 'initial' }
+  trigger.props.onMouseEnter({ currentTarget: { style } })
+  assert.notEqual(style.background, resting, 'hovering changes the background')
+  assert.match(String(style.background), /interactive-bg-hover/, 'to the host interactive fill')
+  trigger.props.onMouseLeave({ currentTarget: { style } })
+  assert.equal(style.background, resting, 'and leaving restores the resting fill')
+
+  // Every other toolbar icon button answers the pointer too, so the row behaves as one group.
+  const toolbarButtons = app.els.filter(element => element.type === 'button' && typeof element.props.onMouseEnter === 'function')
+  assert.ok(toolbarButtons.length >= 4, 'the toolbar controls all carry hover handlers')
+
+  // The add button is outlined like its neighbours: one filled square among outlined icons read as a
+  // different class of control.
+  const addButton = app.els.find(element => element.type === 'button' && element.props['aria-label'] === '添加订阅')
+  assert.ok(addButton, 'the add control is in the toolbar')
+  assert.ok(!/button-primary-fill/.test(String(addButton.props.style.background)),
+    'it uses the same outlined fill as the other toolbar buttons')
+  assert.ok(String(addButton.props.style.border).includes('solid'), 'with a visible border')
+})
+
+
+test('A card head states each fact once and carries no filler line', async () => {
+  // Reported in two rounds: first "智谱 GLM · 国内 · 本插件凭据 · 已更新" ("这是什么废话"), then the rest of
+  // it as well — the provider and region simply repeat what the head already shows.
+  const account = { id: 'g', provider: 'glm', title: 'GLM', enabled: true, options: { region: 'cn' }, credentialRef: 'R_G', credentialSource: 'plugin' }
+  const okSnapshot = { accountId: 'g', status: 'ok', plan: 'GLM Coding Plan', pools: [{ id: 'c', label: 'Coding Plan', windows: [{ id: 's', label: '5 小时', remainingPercent: 40 }] }], fetchedAt: '2026-12-05T12:00:00Z' }
+
+  const render = snapshot => {
+    const seeded = { accounts: [account], discovered: [], refreshMinutes: 5, snapshots: snapshot ? [snapshot] : [] }
+    const app = statefulBoot(seeded)
+    return { app, host: { list: async () => seeded, refresh: async () => ({ snapshots: [] }) } }
+  }
+
+  const ok = render(okSnapshot)
+  await ok.app.mount()
+  ok.app.render(ok.host)
+  // Scope to the card: the filter strip also carries the provider name, so the whole panel's text
+  // cannot answer "does the card repeat it".
+  const card = ok.app.els.find(element => element.type === 'article')
+  assert.ok(card, 'the card is rendered')
+  const okText = flatText(card)
+  // The head keeps exactly one statement of each fact: the title, and the plan badge.
+  assert.match(okText, /GLM Coding Plan/, 'the plan badge is shown')
+  // Nothing prints the provider a second time, the region, or the credential source.
+  for (const filler of ['智谱 GLM', '国内', '国际', '本插件凭据', '已更新', '尚未查询']) {
+    assert.doesNotMatch(okText, new RegExp(filler), 'the card no longer prints ' + filler)
+  }
+
+  // A failure still speaks: its message belongs in the body, where it can explain itself.
+  const failed = render({ accountId: 'g', status: 'error', pools: [], error: { code: 'unauthorized', message: '凭据无效' } })
+  await failed.app.mount()
+  failed.app.render(failed.host)
+  assert.match(flatText(failed.app.els), /凭据无效/, 'an error message is still shown')
+
+  // The two styles that only served the removed line went with it.
+  const source = readFileSync(new URL('../client.js', import.meta.url), 'utf8')
+  assert.doesNotMatch(source, /^ {6}plan: \{/m, 'the plan style is removed')
+  assert.doesNotMatch(source, /^ {6}subtitle: \{/m, 'and the unused subtitle style')
 })
