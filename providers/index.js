@@ -9,6 +9,39 @@ import { parseVolcAgentPlan, parseVolcCodingPlan, signVolcRequest, volcError } f
 const exec = promisify(execFile)
 const labels = { session: '5 小时', weekly: '每周', monthly: '每月' }
 
+/**
+ * OpenCode Go reports three rolling windows and nothing else: `rolling`, `weekly` and `monthly`, each
+ * `{ status: 'ok' | 'rate-limited', percent, resetsAt }`. `percent` is the share already consumed —
+ * the window is exhausted at 100 — so the panel's remaining figure is `100 - percent`.
+ *
+ * Shape and semantics follow the OpenCode Go client this machine already runs (dsh-opencode-go
+ * 0.5.3): it reads `${baseURL}/usage` with `Authorization: Bearer`, and treats `percent >= 100` or
+ * `status: 'rate-limited'` as exhausted. No live call was made from here.
+ */
+export function parseOpencode(body) {
+  // The upstream wraps the windows in `usage`: the installed Go client reads `body.usage` and spreads
+  // it before validating. Reading them off the top level is what made the first live attempt fail
+  // with "缺少 rolling / weekly / monthly". A flat payload is still accepted, so a future change that
+  // drops the wrapper does not break the panel.
+  const source = body && typeof body === 'object' && body.usage && typeof body.usage === 'object' ? body.usage : body
+  const windows = []
+  for (const [key, label] of [['rolling', '5 小时'], ['weekly', '每周'], ['monthly', '每月']]) {
+    const row = source?.[key]
+    if (!row || typeof row !== 'object') continue
+    if (typeof row.percent !== 'number' || !Number.isFinite(row.percent)) continue
+    windows.push(windowOf(key, label, {
+      usedPercent: row.percent,
+      resetAt: timestamp(row.resetsAt),
+      note: row.status === 'rate-limited' ? '当前窗口已限流' : undefined,
+    }))
+  }
+  if (windows.length === 0) {
+    const seen = body && typeof body === 'object' ? Object.keys(body).join(', ') || '(空对象)' : String(body)
+    throw new QuotaError('invalid-response', `OpenCode 响应中缺少 rolling / weekly / monthly 配额窗口（顶层字段：${seen}）。`)
+  }
+  return { plan: 'OpenCode Go', pools: [poolOf('opencode-go', 'OpenCode Go', windows)], debug: body.__debug }
+}
+
 export function parseGlm(body) {
   if (body.success === false || (body.code >= 1000 && body.code <= 1004)) throw new QuotaError('unauthorized', 'GLM API Key 无效或已过期。')
   if (!Array.isArray(body.data?.limits)) throw new QuotaError('invalid-response', 'GLM 响应中缺少 limits。')
@@ -315,6 +348,13 @@ export const providers = {
       const value = await kimiCredential(credential ? { value: credential } : undefined)
       const host = account.options?.region === 'global' ? 'https://api.kimi.ai' : 'https://api.kimi.com'
       return parseKimi(await fetchJson(`${host}/coding/v1/usages`, { authorization: `Bearer ${value}`, accept: 'application/json' }))
+    },
+  },
+  opencode: {
+    name: 'OpenCode Go', auth: 'api-key',
+    async fetch(account, credential) {
+      if (!credential) throw new QuotaError('missing-credential', '请配置 OpenCode Go API Key。')
+      return parseOpencode(await fetchJson('https://opencode.ai/inference/go/v1/usage', { authorization: `Bearer ${credential}`, accept: 'application/json' }))
     },
   },
   volcano: {

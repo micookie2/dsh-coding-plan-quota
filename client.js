@@ -14,7 +14,7 @@ window.__ModuleLoader__.load({
     const packageName = 'dsh-coding-plan-quota'
     const methods = ['list', 'refresh', 'saveAccount', 'removeAccount', 'importAccount', 'probe', 'testAccount']
     const noArg = name => name === 'list' || name === 'probe'
-    const providerNames = { glm: '智谱 GLM', minimax: 'MiniMax', kimi: 'Kimi Code', volcano: '火山方舟' }
+    const providerNames = { glm: '智谱 GLM', minimax: 'MiniMax', kimi: 'Kimi Code', opencode: 'OpenCode Go', volcano: '火山方舟' }
     // arkcli exposes four subscription buckets; "auto" lets the CLI discover whichever are active.
     // The plan family is picked by hand: probing several products in turn made it unclear which
     // one a card was showing, and a wrong guess surfaced as "未订阅" instead of an obvious choice.
@@ -28,6 +28,7 @@ window.__ModuleLoader__.load({
       glm: '填入智谱 Coding Plan 的 API Key（国内 bigmodel.cn 或国际 z.ai）。',
       minimax: '填入 M Plan 订阅 Key，不是普通按量 API Key。',
       kimi: '可留空直接复用本机 Kimi Code 登录态，或粘贴访问令牌；插件不会刷新令牌。',
+      opencode: '填入 OpenCode Go 的 API Key（opencode.ai 控制台获取）；查询 rolling / weekly / monthly 三个配额窗口。',
       volcano: '填火山引擎 Access Key（不是方舟推理 API Key），或改用本机 arkcli 登录态。',
     }
     // Theme tokens are inherited from `body`; each fallback keeps the control readable if a token is renamed.
@@ -79,7 +80,13 @@ window.__ModuleLoader__.load({
 
     const S = {
       root: { color: C.text, fontSize: 12, lineHeight: 1.45, padding: '10px 10px 16px', display: 'flex', flexDirection: 'column', gap: 8, flex: '1 1 auto', minHeight: 0, height: '100%', overflowY: 'auto', overflowX: 'hidden', boxSizing: 'border-box', background: C.canvas },
-      header: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, flexWrap: 'nowrap', minWidth: 0 },
+      // `flexShrink: 0` is load-bearing, not decoration. The panel root is a fixed-height column flex,
+      // and CSS Flexbox §4.5 gives a flex item a content-based minimum size *only while its overflow is
+      // visible*. Clipping the header (a v54 change) therefore dropped its automatic min-height to 0,
+      // making it the one item the tall card list could crush — the whole row collapsed and the filter
+      // strip disappeared. Pinning the shrink factor keeps the row at its content height; the clipping
+      // is not needed, because `filterRow` already clips what would overlap the toolbar.
+      header: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, flexWrap: 'nowrap', flexShrink: 0, minWidth: 0 },
       subtitle: { fontSize: 12, color: C.sub, marginTop: 1 },
       title: { fontSize: 13, fontWeight: 600, margin: 0, color: C.text, letterSpacing: '-0.01em' },
       card: { background: C.card, border: `1px solid ${C.border}`, borderRadius: C.radiusMd, padding: '9px 10px 8px', display: 'flex', flexDirection: 'column', gap: 7, boxShadow: C.shadowSoft },
@@ -131,14 +138,33 @@ window.__ModuleLoader__.load({
       inline: { display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' },
       // The header toolbar stays on one line: `nowrap` plus a shrinkable sort control. Wrapping here
       // pushed the whole toolbar to a second row as soon as the dock narrowed.
-      headerTools: { display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'nowrap', justifyContent: 'flex-end', marginLeft: 'auto', minWidth: 0 },
+      // The toolbar is what gives way: it shrinks to nothing (min 0) before the filter strip loses any
+      // width, and the header clips whatever is left over. Collapsing the dock can therefore never
+      // empty the strip — the worst outcome is losing the buttons on the right.
+      headerTools: { display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'nowrap', justifyContent: 'flex-end', marginLeft: 'auto', flex: '0 1 auto', minWidth: 0, overflow: 'hidden' },
       // The filter strip shares the header row with the toolbar. It takes the free space and shrinks;
       // when its segments no longer fit it scrolls sideways between the two arrow buttons instead of
       // wrapping onto a row of its own.
-      filterRow: { display: 'flex', alignItems: 'center', gap: 3, flex: '1 1 auto', minWidth: 0 },
+      // The strip fills the row and the arrows float over its edges. Laying the arrows out inline
+      // made their appearance change the strip's width, which flipped the overflow test back and
+      // forth: the arrows flickered and the strip jumped (the reported scrolling trouble).
+      // `overflow: hidden` is what stops the right arrow from being drawn over the toolbar. The arrows
+      // cannot shrink (`flex: 0 0 auto`) while the row itself can (`minWidth: 0`), so without a clip the
+      // content overflows its own box and paints on top of the neighbouring group — which is exactly how
+      // the arrow ended up hidden behind the fold button. Basis 0 keeps the row from claiming its full
+      // content width, so it yields space to the toolbar instead of being squeezed past its content.
+      // The strip has priority over the toolbar: `basis auto` (not 0) means it keeps claiming its
+      // content width, so it is never squeezed to nothing — a zero-basis row could collapse to the
+      // point where the whole bar disappeared. The toolbar gives way instead (see headerTools).
+      filterRow: { display: 'flex', alignItems: 'center', gap: 2, flex: '1 1 auto', minWidth: 0, overflow: 'hidden' },
       // `overflow: hidden` still scrolls programmatically, so the arrows work without a scrollbar
       // taking a row of height — and the panel cannot draw a stylesheet to hide one anyway.
-      tabsScroller: { display: 'flex', flex: '1 1 auto', minWidth: 0, overflowX: 'hidden', overflowY: 'hidden' },
+      // A floor of its own: even fully squeezed, a sliver of the strip stays on screen instead of a
+      // blank bar. The arrows may then be clipped by the row, which is the acceptable trade.
+      tabsScroller: { display: 'flex', flex: '1 1 auto', minWidth: 40, overflowX: 'hidden', overflowY: 'hidden', scrollBehavior: 'smooth' },
+      // The arrows take their own space in the row. Overlaying them (the previous attempt) left the
+      // right arrow sitting under the toolbar once the strip was squeezed at a collapsed width.
+      scrollArrow: { display: 'flex', alignItems: 'center', flex: '0 0 auto' },
       secretRow: { display: 'flex', gap: 6, alignItems: 'center' },
       secretInput: { flex: '1 1 auto', minWidth: 0, width: 'auto' },
       loadingBox: { display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 8, padding: '28px 12px', color: C.sub },
@@ -200,6 +226,10 @@ window.__ModuleLoader__.load({
       down: 'M6 9l6 6 6-6',
       right: 'M9 6l6 6-6 6',
       left: 'M15 6l-6 6 6 6',
+      // Sort: three bars of descending length, the conventional ordering mark.
+      sort: 'M4 7h12M4 12h8M4 17h4',
+      // Check: marks the chosen row in a list whose trigger shows no text.
+      check: 'M20 6 9 17l-5-5',
       // Fold all: arrows closing in / opening out.
       fold: 'M8 9l4-4 4 4M8 15l4 4 4-4',
       unfold: 'M8 5l4 4 4-4M8 19l4-4 4 4',
@@ -376,7 +406,7 @@ window.__ModuleLoader__.load({
         return '宿主还没有这个方法的路由：插件更新后，宿主仍缓存着旧的方法表（按包名缓存，重启才失效）。请重启 DSH 后刷新页面。'
       }
       if (/failed boundary validation/.test(text)) {
-        return '请求被宿主的校验拒绝。若插件刚更新过，宿主可能仍缓着重启前的方法表——重启 DSH 后重试；否则检查表单取值（如刷新间隔需在 1–1440 之间）。'
+        return '请求被宿主的校验拒绝。插件新增过供应商或字段后，宿主仍缓着重启前的方法表——必须重启 DSH 后重试（只刷新页面或禁用再启用都不够）；否则检查表单取值（如刷新间隔需在 1–1440 之间）。'
       }
       return undefined
     }
@@ -519,7 +549,7 @@ window.__ModuleLoader__.load({
      * made the outline vanish on click. A button plus our own list fixes both, and the list takes the
      * host's compactList metrics so it still looks like DSH.
      */
-    function Dropdown({ label, value, options, onChange, disabled = false, title, placeholder, compact = false, align = 'left' }) {
+    function Dropdown({ label, value, options, onChange, disabled = false, title, placeholder, compact = false, align = 'left', iconOnly = false, icon = 'down' }) {
       const [open, setOpen] = useState(false)
       const wrapRef = useRef(null)
       useEffect(() => {
@@ -539,21 +569,30 @@ window.__ModuleLoader__.load({
       const current = options.find(option => option.value === value)
       const text = current ? current.label : (placeholder ?? '请选择')
       const trigger = disabled ? S.dropdownTriggerLocked : S.dropdownTrigger
-      const wrap = compact ? { ...S.dropdownWrap, flex: '0 0 auto', maxWidth: 120 } : S.dropdownWrap
+      const wrap = iconOnly
+        ? { ...S.dropdownWrap, flex: '0 0 auto', maxWidth: 'none' }
+        : compact ? { ...S.dropdownWrap, flex: '0 0 auto', maxWidth: 120 } : S.dropdownWrap
       const list = align === 'right' ? { ...S.dropdownList, left: 'auto', right: 0 } : S.dropdownList
       const choose = option => { onChange({ target: { value: option.value } }); setOpen(false) }
-      return h('div', { ref: wrapRef, style: wrap, title: title ?? label },
+      // An icon-only trigger has no visible label, so its tooltip carries the current choice and the
+      // chosen row is ticked — otherwise nothing on screen would say which order is active.
+      const triggerTitle = iconOnly ? `${title ?? label}：${text}` : (title ?? label)
+      return h('div', { ref: wrapRef, style: wrap, title: triggerTitle },
         h('button', {
           type: 'button',
-          style: compact ? { ...trigger, width: 'auto', minHeight: 26, padding: '0 4px 0 8px', fontSize: 11, lineHeight: '18px' } : trigger,
-          'aria-haspopup': 'listbox', 'aria-expanded': open, 'aria-label': label, title: title ?? label, disabled,
+          style: iconOnly
+            ? { ...trigger, width: 26, minWidth: 26, minHeight: 26, padding: 0, justifyContent: 'center', fontSize: 12 }
+            : compact ? { ...trigger, width: 'auto', minHeight: 26, padding: '0 4px 0 8px', fontSize: 11, lineHeight: '18px' } : trigger,
+          'aria-haspopup': 'listbox', 'aria-expanded': open, 'aria-label': label, title: triggerTitle, disabled,
           onClick: () => { if (!disabled) setOpen(!open) },
           // The host's Input tints its border to the business colour on focus; do the same by hand.
           onFocus: event => { if (!disabled) event.currentTarget.style.borderColor = 'var(--dsw-alias-state-business-primary, #2f6feb)' },
           onBlur: event => { event.currentTarget.style.borderColor = C.border2 },
         },
-          h('span', { style: compact ? { ...S.dropdownText, maxWidth: 92 } : S.dropdownText }, text),
-          h('span', { style: S.caret, 'aria-hidden': 'true' }, h(Icon, { name: 'down', size: 12 }))),
+          iconOnly
+            ? h('span', { style: { ...S.caret, color: 'inherit' }, 'aria-hidden': 'true' }, h(Icon, { name: icon, size: 14 }))
+            : h('span', { style: compact ? { ...S.dropdownText, maxWidth: 92 } : S.dropdownText }, text),
+          !iconOnly && h('span', { style: S.caret, 'aria-hidden': 'true' }, h(Icon, { name: 'down', size: 12 }))),
         open && h('div', { role: 'listbox', 'aria-label': label, style: list },
           options.map(option => h('button', {
             key: option.value, type: 'button', role: 'option', 'aria-selected': option.value === value,
@@ -563,7 +602,10 @@ window.__ModuleLoader__.load({
             onMouseLeave: event => { event.currentTarget.style.background = 'transparent' },
             onFocus: event => { event.currentTarget.style.background = C.subtle },
             onBlur: event => { event.currentTarget.style.background = 'transparent' },
-          }, option.label))))
+          },
+            // The chosen row is ticked, since the trigger no longer spells it out.
+            h('span', { style: { ...S.dropdownText, flex: '1 1 auto' } }, option.label),
+            option.value === value && h('span', { style: { color: C.ok, flex: '0 0 auto' }, 'aria-hidden': 'true' }, h(Icon, { name: 'check', size: 11 }))))))
     }
     function Pill({ label, active, onClick }) {
       // An inactive pill sat on a transparent track, so nothing moved under the pointer. It now
@@ -724,7 +766,7 @@ window.__ModuleLoader__.load({
       // Both halves are needed together; one without the other can only fail later.
       const keyPairIncomplete = volcanoKeys && Boolean(accessKeyId.trim()) !== Boolean(secretAccessKey.trim())
       // A stored credential can be tested without retyping it, so `initial` unlocks the button.
-      const missingSecret = (provider === 'glm' || provider === 'minimax') && !secret.trim() && !initial
+      const missingSecret = (provider === 'glm' || provider === 'minimax' || provider === 'opencode') && !secret.trim() && !initial
       const productMissing = provider === 'volcano' && !product
       const canTest = !testing && !keyPairIncomplete && !missingSecret && !productMissing
       const currentSecret = volcanoKeys
@@ -736,7 +778,7 @@ window.__ModuleLoader__.load({
           const result = await onTest(jsonSafe({
             // `title` is required by the request schema; the field may still be empty at this point.
             account: { id: initial?.id, provider, title: title.trim() || providerNames[provider],
-              options: provider === 'volcano' ? { product, auth: volcanoAuth } : { region } },
+              options: provider === 'volcano' ? { product, auth: volcanoAuth } : provider === 'opencode' ? {} : { region } },
             secret: currentSecret || undefined,
           }))
           setTestResult(result?.ok
@@ -751,7 +793,7 @@ window.__ModuleLoader__.load({
           })
         } finally { setTesting(false) }
       }
-      const needsKey = provider === 'glm' || provider === 'minimax'
+      const needsKey = provider === 'glm' || provider === 'minimax' || provider === 'opencode'
       return h('form', {
         style: S.card,
         ref: formRef,
@@ -771,7 +813,7 @@ window.__ModuleLoader__.load({
           return onSave(jsonSafe({
             account: { id: initial?.id, provider, title, enabled,
               credentialRef: initial?.credentialSource === 'dsh' ? initial.credentialRef : undefined,
-              options: provider === 'volcano' ? { product, auth: volcanoAuth } : { region }, refreshMinutes: minutes },
+              options: provider === 'volcano' ? { product, auth: volcanoAuth } : provider === 'opencode' ? {} : { region }, refreshMinutes: minutes },
             secret: volcanoSecret,
           }))
         },
@@ -795,7 +837,7 @@ window.__ModuleLoader__.load({
             ...(initial ? {} : { 'data-starts-empty': 'true' }),
           }),
           h('p', { style: S.help }, initial ? '改名只影响面板显示。' : '新建时这里是空的，需要自己填；只影响面板显示，不改动 DSH 模型配置。')),
-        provider !== 'volcano' && h('label', { style: S.field }, '区域',
+        provider !== 'volcano' && provider !== 'opencode' && h('label', { style: S.field }, '区域',
           h(Dropdown, { key: 'region', label: '区域', value: region, onChange: event => setRegion(event.target.value),
             options: [{ value: 'cn', label: '国内' }, { value: 'global', label: '国际' }] })),
         provider === 'volcano' && h('label', { style: S.field }, '认证方式',
@@ -1038,32 +1080,43 @@ window.__ModuleLoader__.load({
           ))
         return () => { for (const timer of timers) clearInterval(timer) }
       }, [refreshMinutes, (data?.accounts ?? []).map(account => `${account.id}:${account.refreshMinutes ?? ''}:${account.enabled}`).join('|')])
-      // The arrows appear only when the strip actually overflows, and each side hides once it reaches
-      // its end. Every read is guarded: outside a real DOM there is nothing to measure.
+      // Overflow is measured on the scroller, whose width no longer depends on the arrows: the arrows
+      // are overlaid, so showing one cannot change what it was measuring. A 2px slack absorbs the
+      // sub-pixel rounding that otherwise makes an arrow appear and vanish on every resize.
       const syncTabs = () => {
         const element = tabsRef.current
         if (!element || typeof element.scrollWidth !== 'number' || typeof element.clientWidth !== 'number') return
         const room = element.scrollWidth - element.clientWidth
-        const next = { left: element.scrollLeft > 1, right: room - element.scrollLeft > 1 }
+        if (room <= 2) { setTabScroll(current => (current.left || current.right ? { left: false, right: false } : current)); return }
+        const next = { left: element.scrollLeft > 2, right: room - element.scrollLeft > 2 }
         setTabScroll(current => (current.left === next.left && current.right === next.right ? current : next))
       }
+      // One step reveals roughly a segment's worth. A fixed 160px step jumped past several segments
+      // when the dock was collapsed narrow, which is what made the strip feel out of control.
       const scrollTabs = delta => {
         const element = tabsRef.current
         if (!element || typeof element.scrollBy !== 'function') return
+        const step = (delta > 0 ? 1 : -1) * Math.max(72, Math.min(260, Math.round(element.clientWidth * 0.7)))
         const calm = typeof window !== 'undefined' && typeof window.matchMedia === 'function'
           && window.matchMedia('(prefers-reduced-motion: reduce)').matches
-        element.scrollBy({ left: delta, behavior: calm ? 'auto' : 'smooth' })
+        element.scrollBy({ left: step, behavior: calm ? 'auto' : 'smooth' })
       }
       const tabSignature = `${view}:${(data?.accounts ?? []).map(account => account.provider).join(',')}`
       useEffect(() => {
         const element = tabsRef.current
         if (!element) return
         syncTabs()
+        // Measure once more after layout settles: the first pass can run before the dock has given the
+        // strip its final width, which left the arrows hidden on a strip that did overflow.
+        const frame = typeof requestAnimationFrame === 'function' ? requestAnimationFrame(() => syncTabs()) : undefined
         if (typeof window === 'undefined' || typeof window.ResizeObserver !== 'function') return
         // The dock can be resized, so re-measure when its width changes.
         const observer = new window.ResizeObserver(() => syncTabs())
         observer.observe(element)
-        return () => observer.disconnect()
+        return () => {
+          observer.disconnect()
+          if (frame !== undefined && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(frame)
+        }
       }, [tabSignature])
       const probe = async provider => {
         try {
@@ -1137,8 +1190,9 @@ window.__ModuleLoader__.load({
           // The filter strip and the toolbar share one row. The strip takes the free space and scrolls
           // sideways when the segments do not fit; the toolbar keeps its natural width.
           view !== 'form' && accounts.length > 0 && h('div', { style: S.filterRow },
-            tabScroll.left && Button({ label: '向左滚动订阅筛选', iconOnly: true, compact: true, onClick: () => scrollTabs(-160) },
-              h(Icon, { name: 'left', size: 12 })),
+            tabScroll.left && h('div', { style: S.scrollArrow },
+              Button({ label: '向左滚动订阅筛选', iconOnly: true, compact: true, onClick: () => scrollTabs(-1) },
+                h(Icon, { name: 'left', size: 12 }))),
             h('div', { ref: tabsRef, style: S.tabsScroller, onScroll: syncTabs },
               h('div', { style: S.pills },
                 h(Pill, { label: `全部 ${accounts.length}`, active: effectiveTab === 'all', onClick: () => setTab('all') }),
@@ -1146,11 +1200,12 @@ window.__ModuleLoader__.load({
                   key, label: `${providerNames[key] || key} ${accounts.filter(account => account.provider === key).length}`,
                   active: effectiveTab === key, onClick: () => setTab(key),
                 })))),
-            tabScroll.right && Button({ label: '向右滚动订阅筛选', iconOnly: true, compact: true, onClick: () => scrollTabs(160) },
-              h(Icon, { name: 'right', size: 12 }))),
+            tabScroll.right && h('div', { style: S.scrollArrow },
+              Button({ label: '向右滚动订阅筛选', iconOnly: true, compact: true, onClick: () => scrollTabs(1) },
+                h(Icon, { name: 'right', size: 12 })))),
           h('div', { style: S.headerTools },
             accounts.length > 1 && h(Dropdown, {
-              key: 'sort', compact: true, align: 'right',
+              key: 'sort', iconOnly: true, icon: 'sort', align: 'right',
               label: '排序方式', title: '排序方式', value: sort,
               onChange: event => setSort(event.target.value),
               options: [

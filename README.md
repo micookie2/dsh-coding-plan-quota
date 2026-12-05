@@ -13,6 +13,7 @@ A docked right-sidebar panel for DeepSeek Harness that shows the remaining quota
 | 智谱 GLM Coding Plan | API Key（国内 `open.bigmodel.cn` / 国际 `api.z.ai`） | `/api/monitor/usage/quota/limit` | 积分窗口 / 原始窗口 |
 | MiniMax M Plan | 订阅 Key（国内 `www.minimax.cn` / 国际 `www.minimax.io`） | `/v1/token_plan/remains` | 明确的剩余百分比；计数字段语义有版本差异时只展示原始值，不推断 |
 | Kimi Code | 本机登录态（`~/.kimi-code`、`~/.kimi` 或 `KIMI_CODE_HOME`）或单独配置访问令牌 | `/coding/v1/usages` | 多窗口 |
+| OpenCode Go | API Key（`opencode.ai` 控制台获取） | `opencode.ai/inference/go/v1/usage` | rolling / weekly / monthly 三个窗口的剩余比例与重置时间 |
 | 火山方舟 Coding Plan / Agent Plan（含团队版） | Access Key（控制面 OpenAPI，HMAC-SHA256 V4 签名）或官方 `arkcli` 登录态 | `open.volcengineapi.com` / `arkcli usage plan` | 后端提供的百分比与刷新时间 |
 
 ## 一张卡长什么样

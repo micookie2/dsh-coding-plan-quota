@@ -255,6 +255,9 @@ test('The requests the form actually sends pass the host wire schema', () => {
   assert.deepEqual(save.parse(volcano), volcano, 'a Volcengine account with product and auth mode passes')
   const fresh = { account: { provider: 'kimi', title: 'Kimi', enabled: true, options: { region: 'cn' } } }
   assert.deepEqual(save.parse(fresh), fresh, 'a new account without an interval or secret passes')
+  // OpenCode carries no region and no product: the form sends an empty options object for it.
+  const opencode = { account: { provider: 'opencode', title: 'OpenCode Go', enabled: true, options: {}, refreshMinutes: 5 }, secret: 'oc-key' }
+  assert.deepEqual(save.parse(opencode), opencode, 'an OpenCode account with empty options passes')
   const test_ = strictCodec('testAccount')
   const probe = { account: { id: 'b7b145f295ce43f7', provider: 'glm', title: '智谱', options: { region: 'cn' } }, secret: 'sk-x' }
   assert.deepEqual(test_.parse(probe), probe, 'the test-fetch request passes')

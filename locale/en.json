@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Subscription usage",
-    "description": "View configurable GLM, MiniMax, Kimi Code and Volcengine Coding Plan accounts in the right sidebar. Reuse DSH model credential references or save account keys through the DSH credential service. The Host performs read-only quota queries when the panel opens or refreshes. Volcengine plans accept an Access Key pair or an authenticated official arkcli; Kimi OAuth tokens are never refreshed by this plugin."
+    "description": "View configurable GLM, MiniMax, Kimi Code, OpenCode Go and Volcengine Coding Plan accounts in the right sidebar. Reuse DSH model credential references or save account keys through the DSH credential service. The Host performs read-only quota queries when the panel opens or refreshes. Volcengine plans accept an Access Key pair or an authenticated official arkcli; Kimi OAuth tokens are never refreshed by this plugin."
   }
 }

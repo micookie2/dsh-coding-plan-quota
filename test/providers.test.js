@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { parseGlm, parseMinimax, parseKimi, parseVolcano, queryProvider } from '../providers/index.js'
+import { parseGlm, parseMinimax, parseKimi, parseOpencode, parseVolcano, queryProvider } from '../providers/index.js'
 
 test('GLM credit windows preserve credit units and remaining semantics', () => {
   const result = parseGlm({ success: true, code: 200, data: { level: 'pro', limits: [
@@ -147,4 +147,48 @@ test('Volcano falls back to percent only when the backend omits absolute figures
   assert.equal(window.remainingPercent, 87.5)
   const extras = Object.fromEntries(result.pools[0].details.map(row => [row.label, row.value]))
   assert.match(extras['计量单位'], /仅百分比/)
+})
+
+test('OpenCode turns its three rolling windows into remaining percentages', () => {
+  // `/usage` reports `percent` as the share already consumed, so remaining is `100 - percent`.
+  // The upstream wraps the three windows in `usage`; that is the shape the installed Go client reads.
+  const result = parseOpencode({
+    usage: {
+      rolling: { status: 'ok', percent: 11, resetsAt: '2026-12-05T18:00:00Z' },
+      weekly: { status: 'ok', percent: 62, resetsAt: '2026-12-08T00:00:00Z' },
+      monthly: { status: 'rate-limited', percent: 100, resetsAt: '2026-12-31T00:00:00Z' },
+    },
+  })
+  assert.equal(result.plan, 'OpenCode Go')
+  const [pool] = result.pools
+  assert.equal(pool.windows.length, 3, 'all three windows are reported')
+  const byId = Object.fromEntries(pool.windows.map(window => [window.id, window]))
+  assert.deepEqual(Object.keys(byId), ['rolling', 'weekly', 'monthly'])
+  assert.equal(byId.rolling.remainingPercent, 89)
+  assert.equal(byId.weekly.remainingPercent, 38)
+  assert.equal(byId.monthly.remainingPercent, 0, 'an exhausted window reads as nothing left')
+  assert.equal(byId.rolling.resetAt, '2026-12-05T18:00:00.000Z')
+  assert.match(byId.monthly.note, /限流/, 'a rate-limited window says so')
+})
+
+test('OpenCode rejects a payload without usable windows and tolerates a partial one', () => {
+  assert.throws(() => parseOpencode({}), /缺少 rolling/, 'an empty payload is an invalid response')
+  assert.throws(() => parseOpencode({ rolling: { status: 'ok', percent: 'half' } }), /缺少 rolling/, 'a non-numeric percent is not usable')
+  // The message names the top-level fields it actually saw, so a shape change is diagnosable.
+  assert.throws(() => parseOpencode({ data: { rolling: { status: 'ok', percent: 10 } } }), /顶层字段：data/, 'the error reports what arrived')
+  // A flat payload is still accepted, in case the wrapper ever goes away.
+  const flat = parseOpencode({ rolling: { status: 'ok', percent: 25, resetsAt: '2026-12-05T18:00:00Z' } })
+  assert.equal(flat.pools[0].windows[0].remainingPercent, 75, 'a flat payload still parses')
+  // A nested `usage` wins over a same-named top-level key.
+  const nested = parseOpencode({ usage: { rolling: { status: 'ok', percent: 10 } }, rolling: { status: 'ok', percent: 90 } })
+  assert.equal(nested.pools[0].windows[0].remainingPercent, 90, 'usage takes precedence')
+  // One usable window is still worth showing.
+  const partial = parseOpencode({ rolling: { status: 'ok', percent: 40, resetsAt: '2026-12-05T18:00:00Z' }, weekly: null })
+  assert.equal(partial.pools[0].windows.length, 1)
+  assert.equal(partial.pools[0].windows[0].remainingPercent, 60)
+  // An unparseable reset time must not break the window.
+  const badTime = parseOpencode({ rolling: { status: 'ok', percent: 40, resetsAt: 'not-a-date' } })
+  assert.equal(badTime.pools[0].windows[0].resetAt, undefined)
+  // Out-of-range percentages are clamped rather than producing a negative remainder.
+  assert.equal(parseOpencode({ rolling: { status: 'ok', percent: 140 } }).pools[0].windows[0].remainingPercent, 0)
 })

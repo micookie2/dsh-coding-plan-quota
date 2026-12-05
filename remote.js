@@ -4,7 +4,7 @@ import { createTypertRemoteInfo } from '@deepseek-ai/dsh-typert-protocol/remote-
 const json = () => z.looseObject({})
 const account = z.strictObject({
   id: z.string().max(64).optional(),
-  provider: z.enum(['glm', 'minimax', 'kimi', 'volcano']),
+  provider: z.enum(['glm', 'minimax', 'kimi', 'opencode', 'volcano']),
   title: z.string().trim().min(1).max(80),
   enabled: z.boolean().optional(),
   credentialRef: z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/).optional(),

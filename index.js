@@ -142,8 +142,10 @@ export class CodingPlanQuotaService extends TypertRemoteService {
     const account = { ...request.account, id: request.account.id ?? 'test',
       options: request.account.options ?? {}, credentialRef: existing?.credentialRef }
     const result = await queryProvider(account, secret)
+    // `debug` carries the redacted upstream payload; without it the panel's 原始返回 showed only this
+    // envelope, so a provider whose shape differs could not be diagnosed from the UI.
     return { ok: result.status === 'ok', status: result.status, plan: result.plan,
-      pools: result.pools, error: result.error, fetchedAt: result.fetchedAt }
+      pools: result.pools, error: result.error, fetchedAt: result.fetchedAt, debug: result.debug }
   }
 
   async saveAccount(request) {

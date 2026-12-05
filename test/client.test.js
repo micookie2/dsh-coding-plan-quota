@@ -552,7 +552,9 @@ test('The form offers a dry-run test that queries without saving', async () => {
   assert.match(source, /测试成功/, 'a successful run reports success')
   assert.match(source, /测试失败/, 'a failed run reports failure')
   // A stored credential can be tested without retyping it.
-  assert.match(source, /const missingSecret = \(provider === 'glm' \|\| provider === 'minimax'\) && !secret\.trim\(\) && !initial/,
+  // The key-only providers (GLM, MiniMax, OpenCode) require a secret on a new account; editing one
+  // keeps the test available without retyping it.
+  assert.match(source, /const missingSecret = \(provider === 'glm' \|\| provider === 'minimax' \|\| provider === 'opencode'\) && !secret\.trim\(\) && !initial/,
     'editing an account keeps the test available without a new secret')
 })
 
@@ -1584,7 +1586,12 @@ test('The header toolbar stays on one line and its controls shrink instead of wr
   // The header now holds two groups: the filter strip and the toolbar. Find the toolbar by its sort
   // control rather than by position.
   const groups = header.children.flat().filter(child => child && typeof child === 'object')
-  const toolbar = groups.find(group => (group.children || []).flat().some(child => child && child.props?.title === '排序方式'))
+  // The sort control is a Dropdown: its trigger sits one level below the toolbar group, so search
+  // the rendered elements by accessible name rather than by immediate children.
+  const sortTriggers = dropdownTriggers(app.els).filter(element => element.props['aria-label'] === '排序方式')
+  assert.equal(sortTriggers.length, 1, 'exactly one sort control is rendered')
+  const toolbar = groups.find(group => group.children?.flat().some(child => child && typeof child === 'object'
+    && (child === sortTriggers[0] || (child.children || []).flat().includes(sortTriggers[0]))))
   assert.ok(toolbar, 'the toolbar is in the header')
   assert.equal(groups.length, 2, 'the header holds the filter strip and the toolbar, nothing else')
   assert.equal(toolbar.props.style.flexWrap, 'nowrap', 'the toolbar never wraps to a second row')
@@ -1592,7 +1599,14 @@ test('The header toolbar stays on one line and its controls shrink instead of wr
   // The sort control is the widest item; it must be the one that gives way.
   const sortTrigger = dropdownTriggers(app.els).find(element => element.props['aria-label'] === '排序方式')
   assert.ok(sortTrigger, 'the sort control is in the toolbar')
-  assert.equal(sortTrigger.props.style.minHeight, 26, 'the compact trigger matches the icon buttons beside it')
+  // Icon-only now: the same 26px square as the icon buttons beside it, and no visible caption.
+  assert.equal(sortTrigger.props.style.width, 26, 'the sort trigger is a 26px square')
+  assert.equal(sortTrigger.props.style.minHeight, 26, 'and matches the icon buttons beside it')
+  assert.equal(sortTrigger.props.style.justifyContent, 'center', 'with the glyph centred')
+  const sortCaption = (sortTrigger.children || []).flat().find(child => child && typeof child === 'object' && child.props?.style?.textOverflow === 'ellipsis')
+  assert.equal(sortCaption, undefined, 'and no text caption, so the row stays compact')
+  // The current choice survives in the tooltip, which is the only label an icon button has.
+  assert.match(String(sortTrigger.props.title), /默认顺序/, 'the tooltip names the active order')
 
   // Every icon button in the toolbar is the compact size, so the row fits without wrapping. The sort
   // trigger is a dropdown, not an action button, so it is excluded here.
@@ -1675,5 +1689,130 @@ test('The filter strip shares the header row and scrolls sideways when it overfl
   const source = readFileSync(new URL('../client.js', import.meta.url), 'utf8')
   assert.match(source, /label: '向左滚动订阅筛选'/, 'a left arrow is wired')
   assert.match(source, /label: '向右滚动订阅筛选'/, 'a right arrow is wired')
-  assert.match(source, /scrollBy\(\{ left: delta/, 'and they scroll the strip')
+  assert.match(source, /scrollBy\(\{ left: step/, 'the arrows scroll the strip')
+  // The step adapts to the visible width instead of jumping a fixed distance: a fixed 160px step
+  // skipped several segments once the dock was collapsed narrow.
+  assert.match(source, /Math\.max\(72, Math\.min\(260, Math\.round\(element\.clientWidth \* 0\.7\)\)\)/, 'the step follows the strip width')
+  // The arrows take their own space in the row. Overlaying them (an earlier attempt) left the right
+  // arrow sitting under the toolbar once the strip was squeezed at a collapsed width.
+  assert.doesNotMatch(source, /position: 'absolute', right: 0/, 'the right arrow is not overlaid')
+  assert.doesNotMatch(source, /position: 'absolute', left: 0/, 'the left arrow is not overlaid')
+  assert.match(source, /scrollArrow: \{ display: 'flex', alignItems: 'center', flex: '0 0 auto' \}/, 'the arrows are in-flow and never shrink')
+})
+
+test('The form offers OpenCode Go without a region field and asks for its key', async () => {
+  const app = statefulBoot(undefined, { view: 'form' })
+  await app.mount()
+  const host = {
+    list: async () => ({ accounts: [], discovered: [], refreshMinutes: 5, snapshots: [] }),
+    refresh: async () => ({ snapshots: [] }),
+    probe: async () => ({ kimi: {}, volcano: {} }),
+    saveAccount: async () => ({ ok: true }), removeAccount: async () => ({ ok: true }),
+    importAccount: async () => ({ ok: true }), testAccount: async () => ({ ok: true }),
+  }
+  app.render(host)
+  // A new account starts on GLM, which does show a region.
+  assert.ok(dropdownTriggers(app.els).some(element => element.props['aria-label'] === '区域'), 'GLM offers a region')
+
+  const offered = optionLabelsOf(app, host, '供应商')
+  assert.ok(offered.includes('OpenCode Go'), 'the provider list offers OpenCode Go')
+
+  pickOption(app, host, '供应商', 'OpenCode Go')
+  assert.equal(dropdownTriggers(app.els).some(element => element.props['aria-label'] === '区域'), false,
+    'OpenCode has one global endpoint, so no region field is shown')
+
+  // It is key-only: the test button stays disabled until a key is typed.
+  const testButton = app.els.find(element => element.type === 'button' && element.props['aria-label'] === '测试获取额度')
+  assert.equal(testButton.props.disabled, true, 'testing needs a key')
+  const keyInput = app.els.find(element => element.type === 'input' && element.props.type === 'password')
+  assert.ok(keyInput, 'a key field is offered')
+  assert.equal(keyInput.props.required, true, 'and it is required for a new account')
+  keyInput.props.onChange({ target: { value: 'oc-key' } })
+  app.render(host)
+  const enabled = app.els.find(element => element.type === 'button' && element.props['aria-label'] === '测试获取额度')
+  assert.equal(enabled.props.disabled, false, 'typing a key enables the test')
+
+  // The saved payload carries no region for OpenCode.
+  const submitted = []
+  host.saveAccount = async request => { submitted.push(request); return { ok: false, message: 'kept open' } }
+  await app.els.find(element => element.type === 'form').props.onSubmit({ preventDefault() {} })
+  assert.equal(submitted.length, 1, 'the form submitted once')
+  assert.equal(submitted[0].account.provider, 'opencode')
+  // Compared by keys: the payload is built inside the vm sandbox, so its objects carry that realm's
+  // prototype and a strict deep-equal against this realm's `{}` would fail on the prototype alone.
+  assert.deepEqual(Object.keys(submitted[0].account.options), [], 'and OpenCode carries no region')
+})
+
+test('The filter strip can never be squeezed out of existence', async () => {
+  // Reported in sequence: arrows flickering (overlaid), then the right arrow hidden behind the fold
+  // button (no clipping), then the entire bar disappearing (the row was allowed to collapse to zero
+  // because it had flex-basis 0 with no floor of its own). The layout now states a priority instead of
+  // balancing two shrinkable boxes: the strip keeps its content width, and the toolbar gives way.
+  const seeded = {
+    accounts: [
+      { id: 'g', provider: 'glm', title: 'GLM', enabled: true, options: { region: 'cn' }, credentialRef: 'CODING_PLAN_QUOTA_G', credentialSource: 'plugin' },
+      { id: 'k', provider: 'kimi', title: 'Kimi', enabled: true, options: { region: 'cn' }, credentialRef: 'CODING_PLAN_QUOTA_K', credentialSource: 'plugin' },
+    ],
+    discovered: [], refreshMinutes: 5, snapshots: [],
+  }
+  const host = { list: async () => seeded, refresh: async () => ({ snapshots: [] }) }
+  const app = statefulBoot(seeded)
+  await app.mount()
+  app.render(host)
+
+  // The strip keeps claiming its content width: basis `auto`, never 0.
+  const filterRow = app.els.find(element => element.props.style?.gap === 2 && element.props.style?.display === 'flex')
+  assert.ok(filterRow, 'the filter row is rendered')
+  assert.equal(filterRow.props.style.flex, '1 1 auto', 'the row keeps its content width instead of a zero basis')
+  assert.equal(filterRow.props.style.overflow, 'hidden', 'and clips, so nothing paints over the toolbar')
+
+  // The scroller has a floor: a sliver of the strip always survives.
+  const scroller = app.els.find(element => element.props.style?.overflowX === 'hidden' && element.props.style?.minWidth === 40)
+  assert.ok(scroller, 'the scroller keeps a 40px floor')
+  assert.equal(scroller.props.style.overflowY, 'hidden', 'and never scrolls vertically')
+
+  // The toolbar is the part that gives way, down to nothing.
+  const headerTools = app.els.find(element => element.props.style?.marginLeft === 'auto' && element.props.style?.flexWrap === 'nowrap')
+  assert.ok(headerTools, 'the toolbar is rendered')
+  assert.equal(headerTools.props.style.flex, '0 1 auto', 'the toolbar shrinks')
+  assert.equal(headerTools.props.style.minWidth, 0, 'down zero')
+  assert.equal(headerTools.props.style.overflow, 'hidden', 'clipping whatever is left over')
+
+  // The header must NOT clip: a non-visible overflow removes its automatic minimum height, letting the
+  // card list crush the row to 0px. It refuses to shrink instead (see the dedicated test below).
+  const header = app.els.find(element => element.type === 'header')
+  assert.equal(header.props.style.flexShrink, 0, 'the header refuses to shrink')
+  assert.equal(header.props.style.overflow, undefined, 'and never clips, which would drop its min height')
+
+  // The strip's segments are always in flow with a real width, so the bar can never render blank.
+  const pills = app.els.find(element => element.props.style?.borderRadius === 999 && element.props.style?.display === 'inline-flex')
+  assert.ok(pills, 'the segment strip is rendered')
+  assert.equal(pills.props.style.flex, '0 0 auto', 'and keeps its natural width')
+
+  // In-flow, non-shrinking arrows: they hold space rather than being stacked over the strip.
+  const source = readFileSync(new URL('../client.js', import.meta.url), 'utf8')
+  assert.match(source, /scrollArrow: \{ display: 'flex', alignItems: 'center', flex: '0 0 auto' \}/, 'the arrows hold their own space')
+  assert.doesNotMatch(source, /zIndex: 3/, 'nothing is stacked over the strip')
+  // A second measurement after layout settles keeps a genuinely overflowing strip scrollable.
+  assert.match(source, /requestAnimationFrame\(\(\) => syncTabs\(\)\)/, 'the strip is re-measured after layout')
+})
+
+test('The header row cannot be crushed by the card list', async () => {
+  // Measured in Chrome: with `overflow: hidden` and the default shrink factor the header laid out at
+  // 0px — the whole filter row vanished — because CSS Flexbox §4.5 only grants a flex item a
+  // content-based minimum size while its overflow is visible. The panel root is a fixed-height column
+  // flex, so the tall card list squeezes every shrinkable child; the header has to refuse to shrink.
+  const seeded = {
+    accounts: [{ id: 'g', provider: 'glm', title: 'GLM', enabled: true, options: { region: 'cn' }, credentialRef: 'R_G', credentialSource: 'plugin' }],
+    discovered: [], refreshMinutes: 5, snapshots: [],
+  }
+  const app = statefulBoot(seeded)
+  await app.mount()
+  app.render({ list: async () => seeded, refresh: async () => ({ snapshots: [] }) })
+
+  const header = app.els.find(element => element.type === 'header')
+  assert.ok(header, 'the header is rendered')
+  assert.equal(header.props.style.flexShrink, 0, 'the header refuses to shrink in the column layout')
+  assert.equal(header.props.style.overflow, undefined,
+    'and it must not clip: any non-visible overflow drops its automatic minimum height to 0')
 })
