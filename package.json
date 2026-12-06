@@ -1,6 +1,6 @@
 {
   "name": "dsh-subscription-quota",
-  "version": "0.1.15",
+  "version": "0.1.16",
   "description": "Quota dashboard for GLM, MiniMax, Kimi Code, OpenCode Go and Volcengine Coding Plans in the DSH right sidebar, with multi-account management and reuse of DSH model credentials.",
   "icon": "icon.svg",
   "type": "module",
@@ -54,7 +54,7 @@
     "test": "node --test test/*.test.js"
   },
   "dependencies": {
-    "zod": "^4.4.3"
+    "zod": "4.6.6"
   },
   "peerDependencies": {
     "@deepseek-ai/cordis": "^4.0.5 || ^4.1.0 || ^4.2.0-alpha.2",
@@ -62,10 +62,10 @@
     "@deepseek-ai/schemastery": "^3.18.5 || ^3.19.0 || ^3.20.0-alpha.2"
   },
   "devDependencies": {
-    "@deepseek-ai/cordis": "^4.2.0-alpha.2",
-    "@deepseek-ai/dsh-typert-protocol": ">=0.2.1-alpha.3",
-    "@deepseek-ai/dsh-typert-registry": ">=0.2.1-alpha.3",
-    "@deepseek-ai/schemastery": "^3.20.0-alpha.2"
+    "@deepseek-ai/cordis": "4.2.0-alpha.2",
+    "@deepseek-ai/dsh-typert-protocol": "0.2.3-alpha.3",
+    "@deepseek-ai/dsh-typert-registry": "0.2.3-alpha.3",
+    "@deepseek-ai/schemastery": "3.20.0-alpha.2"
   },
   "dsh": {
     "bundle": {
