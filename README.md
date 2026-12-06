@@ -32,10 +32,10 @@ A docked right-sidebar panel for DeepSeek Harness that shows the remaining or co
 从本仓库安装（始终获取最新版本）：
 
 ```sh
-dsh plugin --profile web add github:micookie2/dsh-coding-plan-quota
+dsh plugin --profile web add github:micookie2/dsh-subscription-quota
 ```
 
-或从 [GitHub Releases](https://github.com/micookie2/dsh-coding-plan-quota/releases) 下载对应版本的预构建 `.tgz` 包安装：
+或从 [GitHub Releases](https://github.com/micookie2/dsh-subscription-quota/releases) 下载对应版本的预构建 `.tgz` 包安装：
 
 ```sh
 dsh plugin --profile web add -w "<release-tgz-url>"
@@ -45,7 +45,7 @@ dsh plugin --profile web add -w "<release-tgz-url>"
 
 账号配置保存在 profile 的 `cordis.patch.yml`，密钥保存在 DSH 凭据服务里；卸载插件不会删除凭据。
 
-> npm 包 `dsh-coding-plan-quota` 尚未发布；发布后可直接 `dsh plugin --profile web add dsh-coding-plan-quota`。
+> npm 包 `dsh-subscription-quota` 尚未发布；发布后可直接 `dsh plugin --profile web add dsh-subscription-quota`。
 
 > 更新插件后，若新增或改动了 Remote 方法，**需要重启 DSH**（宿主按包名缓存方法表，禁用再启用不足以刷新）。仅前端改动时刷新页面即可。
 

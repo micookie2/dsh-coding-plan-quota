@@ -914,7 +914,7 @@ test('The left-menu row hands off to the docked sidebar and puts the conversatio
   // Two things must hold. The dock publishes its on-screen Session only when `activePanelId` is
   // null, so the column must be handed back with `null` rather than the conversation panel's id;
   // and that must happen before the tab is requested.
-  assert.deepEqual(calls, [['selectPanel', null], ['openTab', 'coding-plan-quota']],
+  assert.deepEqual(calls, [['selectPanel', null], ['openTab', 'subscription-quota']],
     'the centre column returns to the conversation first, then the dock opens the tab')
 })
 

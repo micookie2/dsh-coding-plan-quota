@@ -15,7 +15,7 @@ export const Config = s.object({
   showUsed: s.boolean().default(false),
 })
 
-const PACKAGE = 'dsh-coding-plan-quota'
+const PACKAGE = 'dsh-subscription-quota'
 const secretRef = id => `CODING_PLAN_QUOTA_${id.replace(/[^A-Z0-9]/gi, '_').toUpperCase()}`
 const idOf = () => randomUUID().replaceAll('-', '').slice(0, 16)
 const validRef = value => typeof value === 'string' && /^[A-Za-z_][A-Za-z0-9_]*$/.test(value)
@@ -73,7 +73,7 @@ export class CodingPlanQuotaService extends TypertRemoteService {
     const rows = []
     let configuration
     try { configuration = this.ctx.configEditor.configuration() } catch (error) {
-      this.ctx.logger.warn(`[coding-plan-quota] discover unavailable: ${error.message}`)
+      this.ctx.logger.warn(`[subscription-quota] discover unavailable: ${error.message}`)
       return rows
     }
     for (const { entry, inherited } of configuration) {
@@ -93,10 +93,10 @@ export class CodingPlanQuotaService extends TypertRemoteService {
   }
 
   async list() {
-    this.ctx.logger.info('[coding-plan-quota] list:start')
+    this.ctx.logger.info('[subscription-quota] list:start')
     const discovered = await this.discover()
     const accounts = this.accountViews()
-    this.ctx.logger.info(`[coding-plan-quota] list:done accounts=${accounts.length} discovered=${discovered.length}`)
+    this.ctx.logger.info(`[subscription-quota] list:done accounts=${accounts.length} discovered=${discovered.length}`)
     return { accounts, discovered, refreshMinutes: this.config.refreshMinutes,
       showUsed: this.config.showUsed === true,
       snapshots: accounts.map(account => this.snapshots.get(account.id) ?? { accountId: account.id, status: 'idle', pools: [] }) }
@@ -234,7 +234,7 @@ export class CodingPlanQuotaService extends TypertRemoteService {
   entry() {
     const entries = this.ctx.configEditor.entries()
     return entries.find(candidate => candidate.options.name === PACKAGE)
-      ?? entries.find(candidate => candidate.options.id === 'coding-plan-quota')
+      ?? entries.find(candidate => candidate.options.id === 'subscription-quota')
   }
 
   async removeAccount(request) {
@@ -255,7 +255,7 @@ export class CodingPlanQuotaService extends TypertRemoteService {
     this.snapshots.delete(request.id)
     if (account.credentialRef?.startsWith('CODING_PLAN_QUOTA_')) {
       try { await this.ctx.credentials.unset(account.credentialRef) } catch (error) {
-        this.ctx.logger.warn(`[coding-plan-quota] credential cleanup failed: ${error.message}`)
+        this.ctx.logger.warn(`[subscription-quota] credential cleanup failed: ${error.message}`)
       }
     }
     return { ok: true }

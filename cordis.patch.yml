@@ -1,6 +1,6 @@
 - insert:
-    - id: coding-plan-quota
-      name: 'dsh-coding-plan-quota'
+    - id: subscription-quota
+      name: 'dsh-subscription-quota'
       config:
         accounts: []
         refreshMinutes: 5

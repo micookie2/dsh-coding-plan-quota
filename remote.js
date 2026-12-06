@@ -31,7 +31,7 @@ const definition = (name, request, result) => ({
 })
 
 export const TYPERT_REMOTE = createTypertRemoteInfo({
-  package: 'dsh-coding-plan-quota',
+  package: 'dsh-subscription-quota',
   methods: {
     'codingPlanQuota/list': definition('list', {}, json()),
     'codingPlanQuota/refresh': definition('refresh', { request: z.strictObject({ accountId: z.string().optional() }) }, json()),

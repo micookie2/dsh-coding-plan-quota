@@ -1,5 +1,5 @@
 window.__ModuleLoader__.load({
-  id: 'dsh-coding-plan-quota',
+  id: 'dsh-subscription-quota',
   factory(require) {
     const React = require('react')
     const z = require('zod')
@@ -9,9 +9,9 @@ window.__ModuleLoader__.load({
     // The panel id keys both the left-menu row and the `main` body, so it must be unique per install.
     const PANEL_ID = 'subscription-quota'
     // The right-dock tab type; `sidebarRight.openTab` addresses the tab by this kind.
-    const kind = 'coding-plan-quota'
+    const kind = 'subscription-quota'
     const PANEL_TITLE = '订阅用量'
-    const packageName = 'dsh-coding-plan-quota'
+    const packageName = 'dsh-subscription-quota'
     const methods = ['list', 'refresh', 'saveAccount', 'removeAccount', 'importAccount', 'probe', 'testAccount', 'saveSettings']
     const noArg = name => name === 'list' || name === 'probe'
     /**
@@ -1500,19 +1500,19 @@ window.__ModuleLoader__.load({
           scope.effect(() => scope.sidebarRightTabs.register({
             id: packageName, kind, title: () => PANEL_TITLE,
             guide: [{ id: 'quota', order: 15, title: () => PANEL_TITLE, description: () => '查看各订阅的剩余用量', icon: QuotaIcon }],
-          }), 'coding-plan-quota: tab')
+          }), 'subscription-quota: tab')
           // The tab strip shows the title captured when the tab was placed and persists it with the
           // session, so a tab opened under an older build kept reading "额度". A title seat keyed by
           // the type's own id is selected instead and renders the current name live.
           scope.effect(() => scope.slots.inject('sidebar.right.pane.tab.title', () => scope.slots.register({
             name: 'sidebar.right.pane.tab.title', key: packageName,
-          }, TabTitle)), 'coding-plan-quota: tab title')
+          }, TabTitle)), 'subscription-quota: tab title')
           scope.effect(() => scope.slots.inject('sidebar.right.pane.tab', () => scope.slots.register({
             name: 'sidebar.right.pane.tab', key: packageName, inject: () => ({ api }),
-          }, App)), 'coding-plan-quota: tab body')
+          }, App)), 'subscription-quota: tab body')
           scope.effect(() => scope.slots.inject('sidebar.panellist', () => scope.slots.register({
             name: 'sidebar.panellist', id: PANEL_ID, order: 20, label: () => PANEL_TITLE,
-          }, QuotaIcon)), 'coding-plan-quota: menu row')
+          }, QuotaIcon)), 'subscription-quota: menu row')
           // A panel row always selects its `main` entry, so this one must exist; it immediately
           // opens the dock and returns the centre column to the conversation.
           scope.effect(() => scope.slots.inject('main', () => scope.slots.register({
@@ -1521,7 +1521,7 @@ window.__ModuleLoader__.load({
               openDock: () => scope.sidebarRight.openTab(kind),
               goBack: () => scope.layout.selectPanel(null),
             }),
-          }, QuotaLauncher)), 'coding-plan-quota: menu handoff')
+          }, QuotaLauncher)), 'subscription-quota: menu handoff')
         })
       },
     }

@@ -1,5 +1,5 @@
 {
-  "name": "dsh-coding-plan-quota",
+  "name": "dsh-subscription-quota",
   "version": "0.1.15",
   "description": "Quota dashboard for GLM, MiniMax, Kimi Code, OpenCode Go and Volcengine Coding Plans in the DSH right sidebar, with multi-account management and reuse of DSH model credentials.",
   "icon": "icon.svg",
@@ -8,11 +8,11 @@
   "author": "micookie2",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/micookie2/dsh-coding-plan-quota.git"
+    "url": "git+https://github.com/micookie2/dsh-subscription-quota.git"
   },
-  "homepage": "https://github.com/micookie2/dsh-coding-plan-quota",
+  "homepage": "https://github.com/micookie2/dsh-subscription-quota",
   "bugs": {
-    "url": "https://github.com/micookie2/dsh-coding-plan-quota/issues"
+    "url": "https://github.com/micookie2/dsh-subscription-quota/issues"
   },
   "keywords": [
     "deepseek-harness",

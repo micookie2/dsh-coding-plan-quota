@@ -17,7 +17,7 @@ function setup() {
     set: async (ref, value) => { secrets.set(ref, value) },
     unset: async ref => { secrets.delete(ref) },
   })
-  const ownRow = { options: { id: 'coding-plan-quota', name: 'dsh-coding-plan-quota' }, fiber: {} }
+  const ownRow = { options: { id: 'subscription-quota', name: 'dsh-subscription-quota' }, fiber: {} }
   ctx.provide('configEditor', {
     entries: () => [ownRow],
     configuration: () => [{ entry: { name: '@deepseek-ai/dsh-llm-pi-ai', options: { id: 'llm' } }, inherited: { providers: { glm: { apiKeyEnv: 'GLM_TEST_KEY', baseURL: 'https://open.bigmodel.cn/api/coding/paas/v4' } } } }],
@@ -77,7 +77,7 @@ function ownershipRig() {
   new TypertRegistry(ctx)
   const secrets = new Map([['CODING_PLAN_QUOTA_ABC123', 'test-key']])
   const writes = []
-  const ownRow = { options: { id: 'coding-plan-quota', name: 'dsh-coding-plan-quota' }, fiber: {} }
+  const ownRow = { options: { id: 'subscription-quota', name: 'dsh-subscription-quota' }, fiber: {} }
   const foreignRow = { options: { id: 'typert-gateway', name: '@deepseek-ai/dsh-api-gateway' }, fiber: {} }
   const persisted = { accounts: [
     { id: 'abc123', provider: 'glm', title: 'GLM', enabled: true, options: { region: 'cn' }, credentialRef: 'CODING_PLAN_QUOTA_ABC123' },
@@ -104,7 +104,7 @@ test('removeAccount targets this plugin row and keeps the credential until the w
   service.config.accounts = [...persisted.accounts]
   const result = await service.removeAccount({ id: 'abc123' })
   assert.equal(result.ok, true)
-  assert.equal(JSON.stringify(writes), JSON.stringify(['coding-plan-quota']), 'must write the plugin row, not the ambient fiber entry')
+  assert.equal(JSON.stringify(writes), JSON.stringify(['subscription-quota']), 'must write the plugin row, not the ambient fiber entry')
   assert.equal(persisted.accounts.length, 0)
   assert.equal(secrets.has('CODING_PLAN_QUOTA_ABC123'), false, 'credential is cleaned up after the row is gone')
 })
@@ -126,7 +126,7 @@ test('Creating an account does not crash and defaults its refresh interval', asy
   // This threw "Cannot access 'account' before initialization" before the id was computed first.
   const result = await service.saveAccount({ account: { provider: 'kimi', title: 'Kimi', options: { region: 'cn' } } })
   assert.equal(result.ok, true, result.message)
-  assert.equal(JSON.stringify(writes), JSON.stringify(['coding-plan-quota']))
+  assert.equal(JSON.stringify(writes), JSON.stringify(['subscription-quota']))
   assert.equal(persisted.accounts.length, 2)
   const created = persisted.accounts.find(account => account.title === 'Kimi')
   assert.ok(created.id, 'a new account receives an id')
@@ -152,7 +152,7 @@ test('Saving a second account keeps the first even when the entry reads back emp
   const secrets = new Map()
   // The entry's config reads back empty right after a reload, which previously erased stored accounts.
   let current = {}
-  const ownRow = { options: { id: 'coding-plan-quota', name: 'dsh-coding-plan-quota' }, fiber: {} }
+  const ownRow = { options: { id: 'subscription-quota', name: 'dsh-subscription-quota' }, fiber: {} }
   ctx.provide('credentials', {
     describe: async () => ({ configured: true, writable: true }),
     resolve: async ref => secrets.has(ref) ? { value: secrets.get(ref), source: 'file' } : undefined,
